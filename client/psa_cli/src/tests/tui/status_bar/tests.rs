@@ -89,3 +89,43 @@ async fn without_a_session_the_bar_says_so() {
     let lines = bottom_lines(&mut app, 40, 12);
     assert!(lines[0].starts_with(" No session"), "{lines:?}");
 }
+
+fn probe(label: Option<&str>) -> psa::api::Probe {
+    psa::api::Probe {
+        metadata: psa::api::ProbeMetadata {
+            id: serde_json::from_value(serde_json::json!("00000000-0000-0000-0000-000000000007"))
+                .unwrap(),
+            hostname: "workstation".into(),
+            os: "linux".into(),
+            architecture: "x86_64".into(),
+            label: label.map(Into::into),
+            data_dir: "/data".into(),
+            home_dir: None,
+            host: true,
+            sandboxes: false,
+        },
+        is_active: true,
+        created_at: time::OffsetDateTime::UNIX_EPOCH,
+        last_connected_at: time::OffsetDateTime::UNIX_EPOCH,
+    }
+}
+
+#[tokio::test]
+async fn the_directory_names_its_probe() {
+    let mut app = new_app();
+    app.start_draft();
+    let draft = app.draft.as_mut().unwrap();
+    draft.directory = "/work/project".into();
+    draft.probe_id = Some(probe(None).metadata.id);
+
+    app.probes = vec![probe(None)];
+    let lines = bottom_lines(&mut app, 60, 12);
+    assert!(
+        lines[0].starts_with(" /work/project (workstation)"),
+        "{lines:?}"
+    );
+
+    app.probes = vec![probe(Some("laptop"))];
+    let lines = bottom_lines(&mut app, 60, 12);
+    assert!(lines[0].starts_with(" /work/project (laptop)"), "{lines:?}");
+}

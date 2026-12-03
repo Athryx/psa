@@ -43,16 +43,17 @@ pub fn draw_status(frame: &mut Frame, app: &mut App, palette: &Palette, area: Re
     }
 }
 
-/// The working directory on the left; the model, colored effort, and context
-/// usage on the right.
+/// The working directory and its probe on the left; the model, colored
+/// effort, and context usage on the right.
 fn location_line(app: &App, palette: &Palette, width: usize) -> Line<'static> {
-    let (path, model, effort, tokens, window) = match (&app.view, &app.draft) {
+    let (path, probe_id, model, effort, tokens, window) = match (&app.view, &app.draft) {
         (Some(view), _) => {
             let status = app.status();
             let config = status.model_config.as_ref();
+            let session = view.session();
             (
-                view.session()
-                    .map(|session| session.working_directory.display().to_string()),
+                session.map(|session| session.working_directory.display().to_string()),
+                session.map(|session| session.probe_id),
                 config.map(|config| config.model.clone()),
                 config.map(|config| config.effort),
                 status.context_tokens,
@@ -67,7 +68,7 @@ fn location_line(app: &App, palette: &Palette, width: usize) -> Line<'static> {
                 .and_then(|model| app.models.iter().find(|info| info.model == *model))
                 .and_then(|info| info.context_window);
             let path = Some(draft.directory.display().to_string());
-            (path, model, effort, None, window)
+            (path, draft.probe_id, model, effort, None, window)
         }
         (None, None) => {
             return Line::styled(truncate_line("No session", width), palette.muted);
@@ -90,11 +91,25 @@ fn location_line(app: &App, palette: &Palette, width: usize) -> Line<'static> {
     let right = fit_spans(right, (width * 2 / 3).max(1));
 
     let path = path.unwrap_or_else(|| "Unknown working directory".into());
+    let probe = probe_id
+        .and_then(|id| app.probes.iter().find(|probe| probe.metadata.id == id))
+        .map(|probe| {
+            probe
+                .metadata
+                .label
+                .as_ref()
+                .unwrap_or(&probe.metadata.hostname)
+        })
+        .map(|name| format!(" ({name})"))
+        .unwrap_or_default();
     let room = width.saturating_sub(spans_width(&right) + 1);
-    let path = truncate_line(&path, room);
-    let gap = width.saturating_sub(path.width() + spans_width(&right));
+    // The directory is cut first, so the probe stays visible while it fits.
+    let probe = truncate_line(&probe, room / 2);
+    let path = truncate_line(&path, room.saturating_sub(probe.width()));
+    let gap = width.saturating_sub(path.width() + probe.width() + spans_width(&right));
     let mut spans = vec![
         Span::styled(path, palette.muted),
+        Span::styled(probe, palette.muted),
         Span::raw(" ".repeat(gap)),
     ];
     spans.extend(right);

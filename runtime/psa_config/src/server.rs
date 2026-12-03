@@ -35,13 +35,13 @@ path = "psa.sqlite3"
 
 # Used when session creation omits model_config.
 [session_defaults]
-model = "openai_codex/gpt-5"
-effort = "Medium"
+model = "openrouter/~deepseek/deepseek-flash-latest"
+effort = "High"
 
 # Fallback bundles for agent files and API registrations that omit them.
 # An explicit list, even an empty one, replaces these defaults.
 [agent_defaults]
-bundles = [{ Startup = {} }, { FileTools = { read_only = false } }, "Bash", "Subagents", { Goal = { interactive_only = true } }, { Compaction = {} }]
+bundles = [{ Startup = {} }, { FileTools = { read_only = false } }, "Bash", "Subagents", { Goal = { interactive_only = true } }, "CodeMode", { Compaction = {} }]
 "#;
 
 /// Global agent files generated with a new configuration: a selectable default
@@ -181,10 +181,10 @@ fn default_max_concurrent_decision_calls() -> NonZeroUsize {
 pub fn default_model_config() -> ModelConfig {
     ModelConfig {
         model: Model {
-            provider: ProviderType::OpenAiCodex,
-            api_name: "gpt-5".into(),
+            provider: ProviderType::Openrouter,
+            api_name: "~deepseek/deepseek-flash-latest".into(),
         },
-        effort: Effort::Medium,
+        effort: Effort::High,
     }
 }
 

@@ -943,12 +943,21 @@ textarea {
 }
 .composer-status {
   display:flex;
-  align-items:baseline;
+  /* Centered on one shared line height: baseline alignment drops the probe
+     button, whose flex baseline comes from its dot rather than its text. */
+  align-items:center;
+  line-height:16px;
   justify-content:space-between;
   gap:12px;
   margin-top:6px;
   color:var(--muted);
   font-size:11px;
+  min-width:0;
+}
+.composer-status-location {
+  display:flex;
+  align-items:center;
+  gap:10px;
   min-width:0;
 }
 .composer-status-path {
@@ -957,6 +966,15 @@ textarea {
   text-overflow:ellipsis;
   white-space:nowrap;
 }
+/* The path gives way first; the probe keeps its name until it must shrink too. */
+.composer-status-probe {
+  display:flex;
+  flex:0 1 auto;
+  min-width:0;
+  max-width:45%;
+}
+.composer-status-probe .probe-name { min-width:0; vertical-align:top; }
+.composer-status-probe .probe-name-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .composer-status-details {
   flex:none;
   max-width:65%;

@@ -84,6 +84,7 @@ mod status_tests;
 #[component]
 fn ComposerStatus(
     path: Option<String>,
+    probe: Option<ProbeId>,
     model: Option<String>,
     effort: Option<Effort>,
     context_tokens: Option<u64>,
@@ -95,7 +96,10 @@ fn ComposerStatus(
         .unwrap_or_default();
     rsx! {
         div { class:"composer-status", "aria-label":"Composer status",
-            span { class:"composer-status-path", title:"{path.as_deref().unwrap_or(\"Unknown working directory\")}", "{path.as_deref().unwrap_or(\"Unknown working directory\")}" }
+            span { class:"composer-status-location",
+                span { class:"composer-status-path", title:"{path.as_deref().unwrap_or(\"Unknown working directory\")}", "{path.as_deref().unwrap_or(\"Unknown working directory\")}" }
+                if let Some(id) = probe { span { class:"composer-status-probe", crate::views::ProbeName { id } } }
+            }
             span { class:"composer-status-details",
                 span { class:"composer-status-model", "{model.as_deref().unwrap_or(\"Unknown model\")}" }
                 if let Some(effort) = effort { " · " span { class:"{effort_class}", "{effort.as_str()}" } }
@@ -1085,7 +1089,7 @@ fn ComposerEditor(tab: Tab, root: bool) -> Element {
                     "↑"
                 }
             }
-            ComposerStatus { path:session.read().0.clone(), model:status_name, effort:status_effort, context_tokens:status_tokens, context_window:status_window }
+            ComposerStatus { path:session.read().0.clone(), probe:session.read().1, model:status_name, effort:status_effort, context_tokens:status_tokens, context_window:status_window }
             if !root && (uncertain || transcript_status.is_some()) {
                 div { class:"composer-actions",
                     if uncertain { button { onclick:move |_| { ui.write().uncertain_submissions.remove(&target); }, "I checked delivery; enable retry" } }

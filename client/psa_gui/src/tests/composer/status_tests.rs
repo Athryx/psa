@@ -3,6 +3,7 @@ use super::*;
 fn status_fixture() -> Element {
     rsx! { ComposerStatus {
         path: Some("/home/project".to_string()),
+        probe: None,
         model: Some("Example Model".to_string()),
         effort: Some(Effort::High),
         context_tokens: Some(46_000),
@@ -72,6 +73,9 @@ fn composer_uses_agent_model_not_session_default() {
     assert!(html.contains("class=\"effort-high\">high"), "{html}");
     assert!(html.contains("(? / 200k)"), "{html}");
     assert!(!html.contains("class=\"effort-low\""), "{html}");
+    // The session's probe sits beside the path; unknown probes still show a button.
+    assert!(html.contains("composer-status-probe"), "{html}");
+    assert!(html.contains("Unknown probe"), "{html}");
 }
 
 #[test]
