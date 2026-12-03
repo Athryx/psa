@@ -887,6 +887,7 @@ fn ModelFavorites(kind: ModelKind) -> Element {
         ModelKind::Decision => state.decision_models.clone(),
     });
     let mut filter = use_signal(String::new);
+    let mut refreshing = use_signal(|| false);
     let (title, filter_label, empty) = match kind {
         ModelKind::Chat => (
             "Model favorites",
@@ -921,8 +922,21 @@ fn ModelFavorites(kind: ModelKind) -> Element {
 
     rsx! {
         h3{"{title}"}p{class:"muted","Pins are stored on this server and shared with its other clients."}
-        button{onclick:move |_|{spawn(network::refresh_metadata(ui));},"Refresh probes and model catalog"}
-        crate::input::BrowserInput { placeholder:"Filter models", initial_value:filter(), onedit:move |snapshot: crate::input::InputSnapshot| { if *filter.peek() != snapshot.text { filter.set(snapshot.text); } }, aria_label:filter_label }
+        div{class:"model-filter-bar",
+            crate::input::BrowserInput { placeholder:"Filter models", initial_value:filter(), onedit:move |snapshot: crate::input::InputSnapshot| { if *filter.peek() != snapshot.text { filter.set(snapshot.text); } }, aria_label:filter_label }
+            button{
+                disabled:refreshing(),
+                title:"Refetch the model catalog from its providers",
+                onclick:move |_|{
+                    refreshing.set(true);
+                    spawn(async move {
+                        network::resync_models(ui).await;
+                        refreshing.set(false);
+                    });
+                },
+                if refreshing() { "Refreshing…" } else { "Refresh" }
+            }
+        }
         if catalog_is_empty { p{class:"muted","{empty}"} }
         div{class:"models",for (index, model) in models.iter().cloned().enumerate(){
             if show_divider && index == favorite_count { div { class:"favorites-divider", role:"separator" } }

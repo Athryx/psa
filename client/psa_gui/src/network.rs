@@ -643,6 +643,32 @@ pub async fn refresh_metadata(mut ui: Signal<Ui>) {
     }
 }
 
+/// Asks the server to refetch every provider catalog, then reloads the models.
+pub async fn resync_models(mut ui: Signal<Ui>) {
+    let generation = ui.read().generation;
+    let Ok(api) = client(ui) else {
+        return;
+    };
+
+    if let Err(error) = api.resync_models(&ResyncModels::default()).await {
+        if ui.read().generation == generation {
+            ui.write().error = Some(format!("Unable to resync model catalog: {error}"));
+        }
+        return;
+    }
+    if ui.read().generation != generation {
+        return;
+    }
+
+    match api.list_models(&ListModels::default()).await {
+        Ok(models) if ui.read().generation == generation => apply_models(ui, models),
+        Err(_) if ui.read().generation == generation => {
+            ui.write().error = Some("Unable to refresh model catalog".into())
+        }
+        _ => {}
+    }
+}
+
 fn models_of_kind(state: &Ui, kind: ModelKind) -> &[ModelInfo] {
     match kind {
         ModelKind::Chat => &state.models,

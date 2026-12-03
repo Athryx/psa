@@ -1264,9 +1264,16 @@ textarea {
   flex-direction:column;
   overflow:hidden
 }
-.models-settings>h3,.models-settings>p,.models-settings>button,.models-settings>input {
+.models-settings>h3,.models-settings>p,.models-settings>.model-filter-bar {
   flex:none
 }
+.model-filter-bar {
+  display:grid;
+  grid-template-columns:1fr auto;
+  gap:6px;
+  align-items:center
+}
+.model-filter-bar button { border-color:var(--line); white-space:nowrap }
 .models {
   flex:1;
   min-height:0;
