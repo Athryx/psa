@@ -69,7 +69,8 @@ fn probe(name: &str, state: &Arc<ProbeState>, cleanup: CleanupBehavior) -> Box<d
 #[tokio::test]
 async fn bundle_order_and_empty_component_configuration_are_preserved() {
     let (agent, session) = snapshots();
-    let mut empty = crate::bundles::install_bundles(&definition(), &agent, &session, None)
+    let mut empty = crate::bundles::BuiltinComponents::default()
+        .install_bundles(&definition(), &agent, &session, None)
         .await
         .unwrap();
     assert!(empty.tools.is_empty());
@@ -80,7 +81,8 @@ async fn bundle_order_and_empty_component_configuration_are_preserved() {
         BundleConfig::FileTools { read_only: false },
         BundleConfig::StopWithoutTools,
     ];
-    let mut components = crate::bundles::install_bundles(&definition, &agent, &session, None)
+    let mut components = crate::bundles::BuiltinComponents::default()
+        .install_bundles(&definition, &agent, &session, None)
         .await
         .unwrap();
     assert_eq!(
@@ -119,7 +121,8 @@ async fn creation_hooks_keep_bundle_list_order() {
             prompt: "Extra".into(),
         },
     ];
-    let mut components = crate::bundles::install_bundles(&definition, &agent, &session, None)
+    let mut components = crate::bundles::BuiltinComponents::default()
+        .install_bundles(&definition, &agent, &session, None)
         .await
         .unwrap();
     assert!(
@@ -154,7 +157,8 @@ async fn creation_hooks_keep_bundle_list_order() {
         cwd: false,
         skills: false,
     }];
-    let mut components = crate::bundles::install_bundles(&definition, &agent, &session, None)
+    let mut components = crate::bundles::BuiltinComponents::default()
+        .install_bundles(&definition, &agent, &session, None)
         .await
         .unwrap();
     assert!(
@@ -173,7 +177,8 @@ async fn bash_tools_are_installed_together_and_require_their_bundle() {
     let (agent, session) = snapshots();
     let mut definition = definition();
     definition.bundles = vec![BundleConfig::Bash];
-    let mut components = crate::bundles::install_bundles(&definition, &agent, &session, None)
+    let mut components = crate::bundles::BuiltinComponents::default()
+        .install_bundles(&definition, &agent, &session, None)
         .await
         .unwrap();
     assert_eq!(
@@ -195,10 +200,10 @@ async fn goal_installation_respects_interactive_only_and_feature_tools_require_b
         agent.interactive = interactive;
         for interactive_only in [false, true] {
             definition.bundles = vec![BundleConfig::Goal { interactive_only }];
-            let mut installed =
-                crate::bundles::install_bundles(&definition, &agent, &session, None)
-                    .await
-                    .unwrap();
+            let mut installed = crate::bundles::BuiltinComponents::default()
+                .install_bundles(&definition, &agent, &session, None)
+                .await
+                .unwrap();
             let enabled = interactive || !interactive_only;
             let expected = if enabled {
                 vec![ToolId::SetGoal, ToolId::SetGoalStatus]
@@ -227,7 +232,8 @@ async fn goal_installation_respects_interactive_only_and_feature_tools_require_b
     }
 
     definition.bundles = vec![BundleConfig::Subagents];
-    let error = crate::bundles::install_bundles(&definition, &agent, &session, None)
+    let error = crate::bundles::BuiltinComponents::default()
+        .install_bundles(&definition, &agent, &session, None)
         .await
         .err()
         .unwrap();
@@ -242,10 +248,10 @@ async fn ask_question_installation_respects_interactive_only_for_both_agent_mode
         agent.interactive = interactive;
         for interactive_only in [false, true] {
             definition.bundles = vec![BundleConfig::AskQuestion { interactive_only }];
-            let mut installed =
-                crate::bundles::install_bundles(&definition, &agent, &session, None)
-                    .await
-                    .unwrap();
+            let mut installed = crate::bundles::BuiltinComponents::default()
+                .install_bundles(&definition, &agent, &session, None)
+                .await
+                .unwrap();
             let expected = if interactive || !interactive_only {
                 vec![ToolId::AskQuestion]
             } else {
@@ -274,7 +280,8 @@ async fn file_tools_read_only_selects_only_the_read_capability() {
     for read_only in [false, true] {
         let mut definition = definition();
         definition.bundles = vec![BundleConfig::FileTools { read_only }];
-        let mut installed = crate::bundles::install_bundles(&definition, &agent, &session, None)
+        let mut installed = crate::bundles::BuiltinComponents::default()
+            .install_bundles(&definition, &agent, &session, None)
             .await
             .unwrap();
         let expected = if read_only {
@@ -302,14 +309,16 @@ async fn duplicate_bundle_ids_are_rejected_even_with_different_payloads() {
         BundleConfig::FileTools { read_only: false },
         BundleConfig::FileTools { read_only: true },
     ];
-    let error = crate::bundles::install_bundles(&definition, &agent, &session, None)
+    let error = crate::bundles::BuiltinComponents::default()
+        .install_bundles(&definition, &agent, &session, None)
         .await
         .err()
         .unwrap();
     assert!(error.message.contains("duplicate bundle ID"));
     definition.bundles = vec![BundleConfig::Bash, BundleConfig::Bash];
     assert!(
-        crate::bundles::install_bundles(&definition, &agent, &session, None)
+        crate::bundles::BuiltinComponents::default()
+            .install_bundles(&definition, &agent, &session, None)
             .await
             .is_err()
     );
@@ -634,7 +643,8 @@ async fn describe_attributes_components_to_their_bundles_in_order() {
             interactive_only: true,
         },
     ];
-    let mut components = crate::bundles::install_bundles(&definition, &agent, &session, None)
+    let mut components = crate::bundles::BuiltinComponents::default()
+        .install_bundles(&definition, &agent, &session, None)
         .await
         .unwrap();
     let described = components.describe();
@@ -691,5 +701,35 @@ async fn describe_attributes_components_to_their_bundles_in_order() {
 
     let total: usize = described.bundles.iter().map(|b| b.tools.len()).sum();
     assert_eq!(total, components.tools.len());
+    components.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+async fn web_search_installs_both_tools_and_codemode_functions() {
+    let (agent, session) = snapshots();
+    let mut definition = definition();
+    definition.bundles = vec![BundleConfig::WebSearch {
+        backend: psa::api::WebSearchBackend::Tavily,
+    }];
+    let mut components = crate::bundles::BuiltinComponents::default()
+        .install_bundles(&definition, &agent, &session, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        components
+            .tools
+            .iter()
+            .map(|tool| tool.id())
+            .collect::<Vec<_>>(),
+        [ToolId::WebSearch, ToolId::WebExtract]
+    );
+    let functions: Vec<_> = components
+        .describe()
+        .bundles
+        .into_iter()
+        .flat_map(|bundle| bundle.codemode_functions)
+        .map(|function| function.name)
+        .collect();
+    assert_eq!(functions, ["web_search", "web_extract"]);
     components.cleanup().await.unwrap();
 }

@@ -21,6 +21,7 @@ mod feeds;
 mod models;
 mod results;
 mod sandboxes;
+mod secrets;
 mod sessions;
 mod skills;
 
@@ -41,5 +42,6 @@ pub use models::*;
 pub use probes::{Probe, ProbeId, ProbeMetadata};
 pub use results::*;
 pub use sandboxes::*;
+pub use secrets::*;
 pub use sessions::*;
 pub use skills::*;

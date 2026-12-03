@@ -79,6 +79,8 @@ pub struct AppState {
     pub probes: crate::probes::ProbeRegistry,
     pub client_key: Arc<str>,
     pub client_config: api::ClientConfig,
+    /// Secrets the built-in bundles use, shared with their factory.
+    pub secrets: psa_models::SecretStore,
 }
 
 impl AppState {
@@ -257,6 +259,12 @@ pub fn router(state: AppState) -> Router {
             routes::PROVIDER_LOGIN,
             get(get_provider_login).delete(cancel_provider_login),
         )
+        .route(
+            routes::SECRETS,
+            get(list_secrets)
+                .put(set_secret)
+                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+        )
         .route(routes::MODELS, get(list_models))
         .route(routes::MODEL_LOOKUP, get(lookup_model))
         .route(routes::MODEL_PIN, axum::routing::put(pin_model))
@@ -321,6 +329,29 @@ async fn set_provider_credential(
             .set_provider_credential(request)
             .await?,
     ))
+}
+
+async fn list_secrets(State(state): State<AppState>) -> Json<Vec<api::SecretInfo>> {
+    let specs = psa_components::secrets::SECRET_SPECS;
+    Json(specs.iter().map(|spec| state.secrets.info(spec)).collect())
+}
+
+async fn set_secret(
+    State(state): State<AppState>,
+    request: Result<Json<api::SetSecret>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<api::SecretInfo>, HttpError> {
+    state.require_accepting()?;
+    // Never echo deserialization errors, which may contain submitted secrets.
+    let Json(request) = request.map_err(|_| HttpError::Invalid("invalid secret request".into()))?;
+    let spec = psa_components::secrets::secret_spec(&request.name)
+        .ok_or_else(|| HttpError::Invalid("unknown secret name".into()))?;
+
+    // Finish the write even if the client disconnects.
+    let secrets = state.secrets.clone();
+    let info = tokio::spawn(async move { secrets.set(spec, request.value.as_deref()).await })
+        .await
+        .map_err(|_| psa_models::AuthError::Unavailable)??;
+    Ok(Json(info))
 }
 
 async fn start_provider_login(
@@ -1319,6 +1350,8 @@ mod tests {
         let endpoints = [
             ("GET", "/health"),
             ("GET", routes::PROVIDERS),
+            ("GET", routes::SECRETS),
+            ("PUT", routes::SECRETS),
             ("POST", routes::PROVIDER_LOGINS),
             ("GET", routes::PROVIDER_LOGIN),
             ("DELETE", routes::PROVIDER_LOGIN),
@@ -1434,7 +1467,7 @@ mod tests {
             publication.clone(),
             ProviderRegistry::default(),
             probes.clone(),
-            std::sync::Arc::new(psa_components::bundles::BuiltinComponents),
+            std::sync::Arc::new(psa_components::bundles::BuiltinComponents::default()),
             Some(std::sync::Arc::new(
                 crate::config_registry::ConfigRegistry::new(dir.path().join("config"))
                     .with_agent_defaults(defaults.clone()),
@@ -1449,6 +1482,7 @@ mod tests {
             runtime: runtime.handle.clone(),
             accepting: Arc::new(AtomicBool::new(true)),
             client_key: "test-client-key".into(),
+            secrets: Default::default(),
             client_config: api::ClientConfig {
                 default_agent_name: "worker".into(),
                 default_sandbox_image: None,
@@ -1628,7 +1662,7 @@ mod tests {
             publication.clone(),
             ProviderRegistry::default(),
             crate::probes::ProbeRegistry::start("test".into()),
-            std::sync::Arc::new(psa_components::bundles::BuiltinComponents),
+            std::sync::Arc::new(psa_components::bundles::BuiltinComponents::default()),
         )
         .await
         .unwrap();
@@ -1638,6 +1672,7 @@ mod tests {
             runtime: runtime.handle.clone(),
             accepting: Arc::new(AtomicBool::new(true)),
             client_key: "test-client-key".into(),
+            secrets: Default::default(),
             client_config: api::ClientConfig {
                 default_agent_name: "root".into(),
                 default_sandbox_image: None,

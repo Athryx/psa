@@ -5039,6 +5039,7 @@ version = "0.1.0"
 dependencies = [
  "actors",
  "agent_trace",
+ "axum",
  "futures-util",
  "image",
  "jsonschema",
@@ -5051,6 +5052,7 @@ dependencies = [
  "psa_shared",
  "psa_store",
  "rand 0.9.5",
+ "reqwest",
  "schemars",
  "serde",
  "serde_json",

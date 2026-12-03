@@ -158,6 +158,7 @@ impl Runtime {
             received,
             workers: HashMap::new(),
             components: HashMap::new(),
+            component_descriptions: HashMap::new(),
             session_resources: HashMap::new(),
             steering: HashMap::new(),
             runs: HashMap::new(),
@@ -393,6 +394,10 @@ struct Supervisor {
     received: Mailbox<SupervisorCommand>,
     workers: HashMap<AgentId, Worker>,
     components: HashMap<AgentId, Arc<Mutex<InstalledComponents>>>,
+    /// Fixed at install time. Kept apart from `components` because a live
+    /// worker holds that lock until it exits and waits on this actor at each
+    /// boundary, so locking it here would deadlock.
+    component_descriptions: HashMap<AgentId, psa::api::AgentComponents>,
     session_resources: HashMap<SessionId, Box<dyn SessionComponents>>,
     steering: HashMap<AgentId, watch::Sender<Option<bool>>>,
     runs: HashMap<AgentId, ActiveRun>,
@@ -515,6 +520,7 @@ impl Supervisor {
         // Workers have all exited, releasing tool references and hook borrows.
         // Clean agents concurrently so shutdown is not serial in agent count.
         let mut cleanup = JoinSet::new();
+        self.component_descriptions.clear();
         for (agent, components) in self.components.drain() {
             cleanup.spawn(async move {
                 let result = components.lock().await.cleanup().await;
@@ -1162,19 +1168,14 @@ impl Supervisor {
         agent: AgentId,
     ) -> Result<psa::api::AgentComponents, RuntimeError> {
         self.sessions.get_agent(session, agent).await?;
-        let components = match self.components.get(&agent) {
-            Some(components) => Arc::clone(components),
-            None => {
-                let state = AgentManagerState::load_persisted(
-                    self.db.clone(),
-                    self.publication.clone(),
-                    agent,
-                )
-                .await?;
-                self.ensure_components(&state).await?
-            }
-        };
-        Ok(components.lock().await.describe())
+        if !self.components.contains_key(&agent) {
+            let state =
+                AgentManagerState::load_persisted(self.db.clone(), self.publication.clone(), agent)
+                    .await?;
+            self.ensure_components(&state).await?;
+        }
+
+        Ok(self.component_descriptions[&agent].clone())
     }
 
     async fn ensure_components(
@@ -1203,14 +1204,15 @@ impl Supervisor {
             .needs_session_components(state.definition(), parent.as_ref());
         let resources = needs_resources.then(|| self.ensure_session_resources(agent.session_id));
 
-        let components = Arc::new(Mutex::new(
-            state
-                .install_components_with_session(
-                    self.sessions.components().as_ref(),
-                    resources.as_ref(),
-                )
-                .await?,
-        ));
+        let installed = state
+            .install_components_with_session(
+                self.sessions.components().as_ref(),
+                resources.as_ref(),
+            )
+            .await?;
+        self.component_descriptions
+            .insert(agent.id, installed.describe());
+        let components = Arc::new(Mutex::new(installed));
         self.components.insert(agent.id, Arc::clone(&components));
         Ok(components)
     }

@@ -12,6 +12,9 @@ pub const PROVIDER_CREDENTIAL: &str = "/providers/credential";
 pub const PROVIDER_LOGINS: &str = "/providers/logins";
 /// GET a sign-in's progress or DELETE to cancel it.
 pub const PROVIDER_LOGIN: &str = "/providers/logins/{login_id}";
+/// GET the secrets bundles use and whether each is configured, or PUT a
+/// `SetSecret` to save or remove one. Values are never returned.
+pub const SECRETS: &str = "/secrets";
 /// GET model catalog entries with optional filters.
 pub const MODELS: &str = "/models";
 /// GET one model using flat provider/model query parameters.

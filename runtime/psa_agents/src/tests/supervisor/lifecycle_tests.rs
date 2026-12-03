@@ -201,6 +201,7 @@ async fn update_arriving_after_stop_boundary_survives_worker_retirement() {
         received,
         workers: HashMap::new(),
         components: HashMap::new(),
+        component_descriptions: HashMap::new(),
         session_resources: HashMap::new(),
         steering: HashMap::new(),
         runs: HashMap::new(),

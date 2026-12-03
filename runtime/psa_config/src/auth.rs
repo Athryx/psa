@@ -1,11 +1,11 @@
-//! `auth.toml` holds the PSA probe and client keys under `[psa]` and one
-//! table per LLM provider. Every writer holds the shared file lock and
+//! `auth.toml` holds the PSA probe and client keys under `[psa]`, one
+//! table per LLM provider, and named secrets used by bundles under `[secrets]`. Every writer holds the shared file lock and
 //! replaces the file atomically with owner-only permissions.
 
 use llm_api::providers::ProviderType;
 use rand::RngCore;
 use serde::Deserialize;
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 use tokio::io::AsyncWriteExt;
 
 #[derive(Debug, thiserror::Error)]
@@ -145,7 +145,7 @@ pub fn parse_provider_credentials(
     text: &str,
 ) -> Result<Vec<(ProviderType, ProviderCredential)>, AuthFileError> {
     let auth: ProviderAuth = toml::from_str(text).map_err(|_| AuthFileError::Invalid)?;
-    let _ = &auth.psa;
+    let _ = (&auth.psa, &auth.secrets);
     let credentials = [
         (
             ProviderType::Openrouter,
@@ -178,6 +178,74 @@ pub fn parse_provider_credentials(
         present.push((provider, credential));
     }
     Ok(present)
+}
+
+/// Named secrets from the `[secrets]` table, such as service API keys used by
+/// bundles. Names must be lowercase identifiers and values non-blank single
+/// lines, since they are sent in HTTP headers.
+pub fn parse_secrets(text: &str) -> Result<BTreeMap<String, String>, AuthFileError> {
+    let document = parse_document(text)?;
+    let Some(item) = document.get("secrets") else {
+        return Ok(BTreeMap::new());
+    };
+    let table = item.as_table().ok_or(AuthFileError::Invalid)?;
+
+    let mut secrets = BTreeMap::new();
+    for (name, value) in table.iter() {
+        let value = value.as_str().ok_or(AuthFileError::Invalid)?;
+        if !is_secret_name(name) || !is_secret_value(value) {
+            return Err(AuthFileError::Invalid);
+        }
+        secrets.insert(name.to_owned(), value.to_owned());
+    }
+    Ok(secrets)
+}
+
+/// Set a named secret in `[secrets]`, or remove it for `None`. The table is
+/// removed when it becomes empty. Invalid names or values are rejected.
+pub fn apply_secret(
+    document: &mut toml_edit::DocumentMut,
+    name: &str,
+    value: Option<&str>,
+) -> Result<(), AuthFileError> {
+    if !is_secret_name(name) || value.is_some_and(|value| !is_secret_value(value)) {
+        return Err(AuthFileError::Invalid);
+    }
+    if document.get("secrets").is_some_and(|item| !item.is_table()) {
+        return Err(AuthFileError::Invalid);
+    }
+
+    let Some(value) = value else {
+        let Some(table) = document
+            .get_mut("secrets")
+            .and_then(|item| item.as_table_mut())
+        else {
+            return Ok(());
+        };
+        table.remove(name);
+        if table.is_empty() {
+            document.remove("secrets");
+        }
+        return Ok(());
+    };
+
+    if document.get("secrets").is_none() {
+        document["secrets"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    document["secrets"][name] = toml_edit::value(value);
+    Ok(())
+}
+
+/// Secret names are lowercase ASCII identifiers, such as `tavily_api_key`.
+pub fn is_secret_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn is_secret_value(value: &str) -> bool {
+    !value.trim().is_empty() && !value.contains(['\r', '\n'])
 }
 
 /// Read an auth file, treating a missing file as empty.
@@ -262,6 +330,7 @@ fn generate_key() -> String {
 #[serde(deny_unknown_fields)]
 struct ProviderAuth {
     psa: Option<toml::Value>,
+    secrets: Option<toml::Value>,
     openrouter: Option<OpenrouterAuth>,
     openai_codex: Option<CodexAuth>,
 }
@@ -280,6 +349,10 @@ struct CodexAuth {
     account_id: Option<String>,
     expires_at: Option<i64>,
 }
+
+#[cfg(test)]
+#[path = "tests/auth/secrets_tests.rs"]
+mod secrets_tests;
 
 #[cfg(test)]
 mod tests {

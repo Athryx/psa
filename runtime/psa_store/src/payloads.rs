@@ -271,6 +271,8 @@ pub(super) async fn insert_payload(
                 ToolId::ResetCodeMode => "reset_codemode",
                 ToolId::ExportTrace => "export_trace",
                 ToolId::ListSessions => "list_sessions",
+                ToolId::WebSearch => "web_search",
+                ToolId::WebExtract => "web_extract",
             };
             let def = &value.definition;
             let parameters = serialize_json(&def.parameters)?;
@@ -595,6 +597,8 @@ pub(super) async fn load_payloads(
                 "reset_codemode" => ToolId::ResetCodeMode,
                 "export_trace" => ToolId::ExportTrace,
                 "list_sessions" => ToolId::ListSessions,
+                "web_search" => ToolId::WebSearch,
+                "web_extract" => ToolId::WebExtract,
                 s => return Err(invalid(s)),
             },
             definition: api::ToolDefinition {

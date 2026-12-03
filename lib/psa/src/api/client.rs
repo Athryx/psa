@@ -207,6 +207,19 @@ impl Client {
         Ok(())
     }
 
+    /// List the secrets the server's bundles use and whether each is configured.
+    pub async fn list_secrets(&self) -> Result<Vec<crate::api::SecretInfo>, ClientError> {
+        self.get(routes::SECRETS, &()).await
+    }
+
+    /// Save or remove a secret. Returns only its configured status.
+    pub async fn set_secret(
+        &self,
+        request: &crate::api::SetSecret,
+    ) -> Result<crate::api::SecretInfo, ClientError> {
+        self.send(Method::PUT, routes::SECRETS, request).await
+    }
+
     /// List catalog models matching the AND-combined filters in `query`.
     /// Reads cached metadata; does not trigger a catalog refresh.
     pub async fn list_models(

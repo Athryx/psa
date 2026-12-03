@@ -315,7 +315,7 @@ mod tests {
             publication.clone(),
             ProviderRegistry::default(),
             probes.clone(),
-            std::sync::Arc::new(crate::bundles::BuiltinComponents),
+            std::sync::Arc::new(crate::bundles::BuiltinComponents::default()),
         )
         .await
         .unwrap();
@@ -435,7 +435,8 @@ mod tests {
                 .await
                 .unwrap();
                 let shared_components = std::sync::Arc::new(tokio::sync::Mutex::new(
-                    crate::bundles::install_bundles(&definition, &agent, &session, None)
+                    crate::bundles::BuiltinComponents::default()
+                        .install_bundles(&definition, &agent, &session, None)
                         .await
                         .unwrap(),
                 ));

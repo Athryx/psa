@@ -557,6 +557,7 @@ fn bundle_summary(id: BundleId) -> &'static str {
         BundleId::TypedResult => "Records a schema-validated result before finishing",
         BundleId::Compaction => "Summarizes older context near the context window",
         BundleId::Traces => "Lists sessions and exports them as traces",
+        BundleId::WebSearch => "Web search and page extraction tools",
         BundleId::DecisionModels => "CodeMode functions for calling decision models",
     }
 }

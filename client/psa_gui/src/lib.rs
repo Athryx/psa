@@ -22,6 +22,7 @@ mod probes_pane;
 mod reactive;
 mod row_actions;
 mod sandbox_modal;
+mod secret_settings;
 mod session_filter;
 mod style;
 mod syntax_highlight;

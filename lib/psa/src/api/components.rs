@@ -105,6 +105,13 @@ pub enum BundleConfig {
     },
     /// Installs tools for listing psa sessions and exporting them as traces.
     Traces,
+    /// Installs web search and page extraction tools backed by a search service.
+    /// The service's API key is a server secret, never part of this configuration.
+    WebSearch {
+        /// Search service to use. Defaults to Tavily.
+        #[serde(default)]
+        backend: WebSearchBackend,
+    },
     /// Installs the CodeMode functions for calling decision models, restricted to
     /// the models selected here.
     DecisionModels {
@@ -148,6 +155,7 @@ impl BundleConfig {
             Self::TypedResult { .. } => BundleId::TypedResult,
             Self::Compaction { .. } => BundleId::Compaction,
             Self::Traces => BundleId::Traces,
+            Self::WebSearch { .. } => BundleId::WebSearch,
             Self::DecisionModels { .. } => BundleId::DecisionModels,
         }
     }
@@ -182,6 +190,14 @@ fn default_result_retries() -> u32 {
     DEFAULT_RESULT_RETRIES
 }
 
+/// Search service behind the WebSearch bundle.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum WebSearchBackend {
+    /// Tavily (<https://tavily.com>), using the `tavily_api_key` secret.
+    #[default]
+    Tavily,
+}
+
 fn default_interactive_only() -> bool {
     true
 }
@@ -214,6 +230,8 @@ pub enum BundleId {
     Compaction,
     /// Installs session listing and trace export tools.
     Traces,
+    /// Installs web search and page extraction tools.
+    WebSearch,
     /// Installs the CodeMode functions for calling decision models.
     DecisionModels,
 }
@@ -258,6 +276,10 @@ pub enum ToolId {
     ExportTrace,
     /// Lists psa sessions.
     ListSessions,
+    /// Searches the web.
+    WebSearch,
+    /// Extracts the readable content of web pages.
+    WebExtract,
 }
 
 /// When an installed hook runs in an agent's lifecycle.
@@ -404,6 +426,12 @@ mod tests {
             ),
             (BundleConfig::Subagents, BundleId::Subagents),
             (BundleConfig::Traces, BundleId::Traces),
+            (
+                BundleConfig::WebSearch {
+                    backend: WebSearchBackend::Tavily,
+                },
+                BundleId::WebSearch,
+            ),
             (
                 BundleConfig::DecisionModels {
                     models: vec![

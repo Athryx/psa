@@ -124,7 +124,7 @@ macro are unchanged.
 
 - Put the bundle owner/assembly logic in `runtime/psa_components/src/bundles/<feature>.rs`.
   Register its `BundleConfig` in `psa` and construct it in
-  `build_bundle(&BundleConfig, Option<&SessionBundleHandle>, child_templates)` in
+  `BuiltinComponents::build_bundle(&self, &BundleConfig, Option<&SessionBundleHandle>, child_templates)` in
   `psa_components/src/bundles/builtin.rs`, returning
   `Result<Box<dyn DynBundle>, InstallError>`. `BuiltinComponents` there is the
   `ComponentFactory` the server hands the runtime; the runtime installs bundles
@@ -240,6 +240,28 @@ macro are unchanged.
   snapshots passed to install. Ownership scopes or runtime APIs beyond the
   existing agent/session ownership and coordination APIs still require a proposal
   and user approval.
+
+## Secrets for external services
+
+A bundle that calls an external service with an API key gets the server's
+`SecretStore` (`psa_components::secrets`, defined in `psa_models`) from
+`BuiltinComponents::build_bundle` (`self.secrets.clone()`). The WebSearch
+bundle (`bundles/web_search/`, tools `web_search.rs` and `web_extract.rs`) is the
+working example.
+
+- Declare each secret as a `SecretSpec` in `psa_components/src/secrets.rs` and
+  add it to `SECRET_SPECS`; that list is what `GET /secrets` and the desktop
+  Settings → Secrets tab show. Names are lowercase identifiers stored in the
+  `[secrets]` table of `auth.toml`; `env_var` optionally overrides the saved value.
+- Never put a key in `BundleConfig`: definitions are persisted and sent to clients.
+- Read the secret with `SecretStore::get` when the tool runs, not at
+  installation, so a newly saved key applies to running agents. A missing key
+  is a tool error telling the user to set it in Settings → Secrets.
+- Requests run on the server; secrets never go to probes, events, or tool
+  output. Do not include them in error messages, and bound service error text.
+- Read response bodies with a byte limit and select on cancellation around
+  requests. Test against a local fake server with an endpoint override, and use
+  `SecretStore::with_environment` so the test environment cannot leak in.
 
 ## Schemas and prompts
 

@@ -1202,3 +1202,66 @@ fn only_the_top_modal_closes_on_escape() {
     dom.render_immediate_to_vec();
     assert!(!dioxus_ssr::render(&dom).contains("Outer"));
 }
+
+fn secret_cards_test_root() -> Element {
+    use psa::api::{BundleId, SecretInfo, SecretSource};
+    let ui = use_signal(|| crate::app::Ui::new(DesktopSettings::default()));
+    use_context_provider(|| ui);
+    let secret = |name: &str, label: &str, source| SecretInfo {
+        name: name.into(),
+        label: label.into(),
+        description: "For searching.".into(),
+        env_var: Some("SEARCH_KEY".into()),
+        help_url: None,
+        used_by: vec![BundleId::WebSearch],
+        source,
+    };
+    let secrets = use_signal(|| {
+        vec![
+            secret("saved_key", "Saved key", Some(SecretSource::File)),
+            secret("env_key", "Env key", Some(SecretSource::Environment)),
+            secret("missing_key", "Missing key", None),
+        ]
+    });
+    rsx! { for info in secrets() { crate::secret_settings::SecretCard { key: "{info.name}", info, secrets } } }
+}
+
+#[test]
+fn secret_cards_show_sources_without_values_and_confirm_deletion() {
+    use dioxus::core::Mutation;
+    dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
+    let mut dom = VirtualDom::new(secret_cards_test_root);
+    let mutations = dom.rebuild_to_vec();
+    let html = dioxus_ssr::render(&dom);
+    assert!(
+        html.contains("Saved key") && html.contains("Configured"),
+        "{html}"
+    );
+    assert!(html.contains("Set by SEARCH_KEY on the server"), "{html}");
+    assert!(
+        html.contains("Missing key") && html.contains("Not configured"),
+        "{html}"
+    );
+    assert!(html.contains("Used by: WebSearch"), "{html}");
+    assert!(!html.contains("type=\"password\""), "{html}");
+    // Only the saved secret can be deleted; environment values are not ours.
+    assert_eq!(html.matches(">Delete<").count(), 1, "{html}");
+
+    let buttons: Vec<_> = mutations
+        .edits
+        .iter()
+        .filter_map(|edit| match edit {
+            Mutation::NewEventListener { name, id } if name == "click" => Some(*id),
+            _ => None,
+        })
+        .collect();
+    // Dioxus registers the saved card's Delete listener before Replace.
+    click(&dom, buttons[0].0);
+    dom.render_immediate_to_vec();
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("Delete the saved Saved key?"), "{html}");
+
+    click(&dom, buttons[1].0);
+    dom.render_immediate_to_vec();
+    assert!(dioxus_ssr::render(&dom).contains("type=\"password\""));
+}

@@ -95,7 +95,9 @@ enum BundleConfig {
     TypedResult { schema: ToolSchema, max_retries: u32 },
     DecisionModels { models: Vec<DecisionModelSelection>, first_model_default: bool },
     Compaction { reserve_tokens: u64, keep_recent_tokens: u64, context_window: Option<u64> },
+    WebSearch { backend: WebSearchBackend },
 }
+enum WebSearchBackend { Tavily }
 
 struct Skill {
     id: SkillId,
@@ -168,6 +170,14 @@ a model listed more than once keeps its first position. `first_model_default`
 (default true) makes the first allowed model the one used when `model` is
 omitted; when false, every call must name a model. For example,
 `{"DecisionModels":{"models":["Global",{"Fixed":"openrouter/typesafe/jev-1.14"},"Pinned"]}}`.
+`WebSearch { backend }` installs `web_search` and `web_extract` as tools and
+CodeMode functions. `backend` defaults to `Tavily`, so `{"WebSearch":{}}` (TOML
+`{ WebSearch = {} }`) is enough; bare `"WebSearch"` is invalid. Requests run on
+the server. The API key is a server secret, never part of the configuration:
+`tavily_api_key` in the `[secrets]` table of `auth.toml`, overridden by the
+server's `TAVILY_API_KEY` environment variable, and settable from the desktop
+client's Settings → Secrets. The key is read at each call, so a newly saved key
+applies to running agents; without one the tools return an error.
 Each call is recorded as a public `DecisionCall` event holding the complete
 request (including `state`), the provider response or failure message, and the
 duration. A session runs at most

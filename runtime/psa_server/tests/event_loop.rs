@@ -1817,7 +1817,7 @@ async fn cursor_windows_fork_usage_and_idempotent_orphan_repair() {
         publication,
         ProviderRegistry::default(),
         probes.clone(),
-        std::sync::Arc::new(psa_components::bundles::BuiltinComponents),
+        std::sync::Arc::new(psa_components::bundles::BuiltinComponents::default()),
     )
     .await
     .unwrap();
@@ -1846,7 +1846,7 @@ async fn cursor_windows_fork_usage_and_idempotent_orphan_repair() {
         Publication::default(),
         ProviderRegistry::default(),
         probes.clone(),
-        std::sync::Arc::new(psa_components::bundles::BuiltinComponents),
+        std::sync::Arc::new(psa_components::bundles::BuiltinComponents::default()),
     )
     .await
     .unwrap();
@@ -1898,7 +1898,7 @@ async fn persistence_failure_does_not_mutate_worker_memory() {
         db.clone(),
         Publication::default(),
         agent.id,
-        &psa_components::bundles::BuiltinComponents,
+        &psa_components::bundles::BuiltinComponents::default(),
     )
     .await
     .unwrap();

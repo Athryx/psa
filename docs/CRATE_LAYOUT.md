@@ -70,11 +70,11 @@ These rules matter most:
 | `psa_shared` | Small utilities used by both server and probe: probe transport, config file locking, invocation `Cancellation`, reading and extracting wire `Archive`s | Anything with a single user (put it in that crate instead) |
 | `psa_config` | Formats of files in the data directory: layout and file names, `auth.toml`, server `config.toml` schema and defaults, agent definition files (`agents/*.toml`) | CLI parsing and startup resolution, discovery of config files on probes, validation that needs the runtime (bundle compatibility) |
 | `psa_store` | SQLite persistence: migrations, cursors, records for sessions, agents, events, configurations, models; offline SQLx metadata | Validation of runtime rules, agent behaviour |
-| `psa_models` | `ProviderRegistry` (provider clients from credentials, ChatGPT device sign-in and token refresh) and the model catalog (sync, refresh, pins) | The `auth.toml` format (uses `psa_config::auth`) |
+| `psa_models` | `ProviderRegistry` (provider clients from credentials, ChatGPT device sign-in and token refresh), the model catalog (sync, refresh, pins), and the `SecretStore` of named secrets bundles use (service API keys, with environment overrides) | The `auth.toml` format (uses `psa_config::auth`); which secrets exist (`psa_components::secrets`) |
 | `psa_codemode` | The Monty CodeMode engine, Python stubs, result-class preludes, the `CodeModeHost` seam | Which host functions exist and what they do (server) |
 | `psa_probe` | The standalone probe: remote file, directory, process, and sandbox operations; `probe.toml` | Server-side probe bookkeeping |
 | `psa_agents` | The agent runtime: supervisor, per-agent workers and the agent loop, `AgentContext`, `RuntimeHandle`, projection and publication, client queries, the live probe connection registry; the component interfaces (`Tool`, `Hook`, `CommandHook`, `Bundle`, `CodeModeFunction`, `Installer`, `InstalledComponents`), the `ComponentFactory` and `ConfigDiscovery` seams, shared harness prompts; test fixtures behind the `testing` feature | Concrete components, HTTP, probe transport, configuration discovery |
-| `psa_components` | Built-in bundles, tools, hooks, and codemode functions; session-shared resources (subagent coordinator, decision models); bundle validation; trace export; the `BuiltinComponents` factory | When and how components run, persistence ownership |
+| `psa_components` | Built-in bundles, tools, hooks, and codemode functions; session-shared resources (subagent coordinator, decision models); bundle validation; trace export; the list of secrets bundles use; the `BuiltinComponents` factory, which holds the server's `SecretStore` | When and how components run, persistence ownership |
 | `psa_server` | HTTP/SSE API, the probe WebSocket route, sandboxes, config discovery (`ConfigRegistry`, which implements `ConfigDiscovery`), CLI and startup | The agent runtime, concrete components, persistence details, file formats, provider plumbing, the CodeMode engine |
 | `client_shared`, `psa_gui`, `psa_desktop` | Client projections, UI, desktop shell; in `client_shared`, the slash command registry and completion menus for every front end, the root agent choice before a new session's first message (`root_draft`), local server control (`LocalServerManager`), and executable lookup (`executables`) | Anything the server or probe needs |
 | `psa_cli` | The `psa` command: the ratatui terminal client (`tui`), and subcommands that launch and manage local server, desktop, and probe processes | Server, probe, or GUI behaviour (it runs their executables); client projections shared with the GUI (those live in `client_shared`) |
@@ -93,8 +93,8 @@ Ask these questions in order:
 3. **Is it SQL or a stored record?** Put it in `psa_store`. If the record is
    checked by a runtime rule, the caller does the check before writing, as
    the server does with `validate_completion_config`.
-4. **Is it about LLM providers, credentials in memory, or model metadata?**
-   Put it in `psa_models`. Raw provider protocols go in `llm_api`.
+4. **Is it about LLM providers, credentials or secrets in memory, or model
+   metadata?** Put it in `psa_models`. Raw provider protocols go in `llm_api`.
 5. **Is it the CodeMode interpreter or Python-facing rendering?** Put it in
    `psa_codemode`, and reach server state through `CodeModeHost`.
 6. **Does it run on the probe side?** Put it in `psa_probe`. If the server

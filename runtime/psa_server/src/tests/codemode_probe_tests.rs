@@ -47,6 +47,7 @@ async fn real_worker_shares_bash_sessions_in_both_directions() {
         runtime: fixture.runtime.handle.clone(),
         accepting: Arc::new(AtomicBool::new(true)),
         client_key: "test-client-key".into(),
+        secrets: Default::default(),
         client_config: psa::api::ClientConfig {
             default_agent_name: "root".into(),
             default_sandbox_image: None,
@@ -99,10 +100,10 @@ async fn real_worker_shares_bash_sessions_in_both_directions() {
         psa::api::BundleConfig::FileTools { read_only: true },
         psa::api::BundleConfig::CodeMode,
     ];
-    let installed =
-        psa_components::bundles::install_bundles(&definition, state.agent(), state.session(), None)
-            .await
-            .unwrap();
+    let installed = psa_components::bundles::BuiltinComponents::default()
+        .install_bundles(&definition, state.agent(), state.session(), None)
+        .await
+        .unwrap();
     let definitions = installed
         .tools
         .iter()

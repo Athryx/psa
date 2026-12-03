@@ -79,6 +79,7 @@ async fn runtime_shutdown_cleans_retained_owners_and_reports_failures() {
             received,
             workers: HashMap::new(),
             components: HashMap::new(),
+            component_descriptions: HashMap::new(),
             session_resources: HashMap::new(),
             steering: HashMap::new(),
             runs: HashMap::new(),

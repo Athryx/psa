@@ -69,6 +69,11 @@ effort = "Medium"
 # auth.toml
 [openrouter]
 api_key = "YOUR_API_KEY"
+
+# Secrets used by bundles, such as the WebSearch bundle's Tavily key.
+# The desktop client can also set these from Settings → Secrets.
+[secrets]
+tavily_api_key = "tvly-..."
 ```
 
 Keep `auth.toml` private and restart the server after configuration changes. See the [server README](runtime/psa_server/README.md) for configuration, CodeMode, and client examples, and [agent configuration](docs/AGENT_DEF_SCHEMA.md) for bundle and hook formats.

@@ -64,7 +64,7 @@ async fn typed_bridge_validates_and_cancels_before_running() {
         publication.clone(),
         ProviderRegistry::default(),
         probes.clone(),
-        std::sync::Arc::new(crate::bundles::BuiltinComponents),
+        std::sync::Arc::new(crate::bundles::BuiltinComponents::default()),
     )
     .await
     .unwrap();

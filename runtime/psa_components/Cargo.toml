@@ -27,9 +27,11 @@ tracing = "0.1"
 thiserror = "2"
 jsonschema = { version = "0.56", default-features = false }
 futures-util = "0.3"
+reqwest = { version = "0.13.5", features = ["json"] }
 
 [dev-dependencies]
 psa_agents = { path = "../psa_agents", features = ["testing"] }
 psa_store = { path = "../psa_store", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
+axum = "0.8"

@@ -45,7 +45,7 @@ async fn identity_prompt(database: &Database, agent: AgentId) -> String {
 #[tokio::test]
 async fn subagent_identity_is_created_once_and_preserved_on_reload_restart_and_fork() {
     let mut fixture = Fixture::new(false).await;
-    let runtime = fixture.start_with(BuiltinComponents).await;
+    let runtime = fixture.start_with(BuiltinComponents::default()).await;
     let definition = runtime
         .handle
         .create_agent_definition(psa_store::CreateAgentDefinition {
@@ -93,10 +93,10 @@ async fn subagent_identity_is_created_once_and_preserved_on_reload_restart_and_f
         runtime.handle.clone(),
         None,
     );
-    let mut installed =
-        crate::bundles::install_bundles(&definition, &agent, &session, Some(&resources.handle()))
-            .await
-            .unwrap();
+    let mut installed = crate::bundles::BuiltinComponents::default()
+        .install_bundles(&definition, &agent, &session, Some(&resources.handle()))
+        .await
+        .unwrap();
     assert_eq!(installed.hooks.agent_create[0].name(), "DefaultStartup");
     assert_eq!(installed.hooks.agent_create[2].name(), "SubagentIdentity");
     assert!(installed.hooks.before_request.is_empty());
@@ -114,7 +114,7 @@ async fn subagent_identity_is_created_once_and_preserved_on_reload_restart_and_f
     assert_eq!(identity_prompt(&fixture.db, agent.id).await, identity);
     runtime.shutdown().await.unwrap();
 
-    let runtime = fixture.start_with(BuiltinComponents).await;
+    let runtime = fixture.start_with(BuiltinComponents::default()).await;
     rename(&runtime.handle, session.id, "restarted").await;
     fixture
         .next("update", agent.id)
@@ -155,7 +155,7 @@ async fn subagent_identity_is_created_once_and_preserved_on_reload_restart_and_f
 #[tokio::test]
 async fn startup_inherits_session_model_and_updates_leave_explicit_definition_model_pinned() {
     let mut fixture = Fixture::new(false).await;
-    let runtime = fixture.start_with(BuiltinComponents).await;
+    let runtime = fixture.start_with(BuiltinComponents::default()).await;
     let session = fixture.create_session(&runtime.handle).await;
     let inherited = runtime
         .handle

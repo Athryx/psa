@@ -806,6 +806,7 @@ pub fn Settings() -> Element {
         nav { class:"settings-nav", "aria-label":"Settings sections",
             button { class:if tab == "profiles" { "active" } else { "" }, "aria-current":if tab == "profiles" { "page" } else { "false" }, onclick:move |_|ui.write().settings_tab="profiles".into(), "Profiles" }
             button { class:if tab == "providers" { "active" } else { "" }, "aria-current":if tab == "providers" { "page" } else { "false" }, onclick:move |_|ui.write().settings_tab="providers".into(), "Providers" }
+            button { class:if tab == "secrets" { "active" } else { "" }, "aria-current":if tab == "secrets" { "page" } else { "false" }, onclick:move |_|ui.write().settings_tab="secrets".into(), "Secrets" }
             button { class:if tab == "models" { "active" } else { "" }, "aria-current":if tab == "models" { "page" } else { "false" }, onclick:move |_|ui.write().settings_tab="models".into(), "Model favorites" }
             button { class:if tab == "decision-models" { "active" } else { "" }, "aria-current":if tab == "decision-models" { "page" } else { "false" }, onclick:move |_|ui.write().settings_tab="decision-models".into(), "Decision model favorites" }
             button { class:if tab == "appearance" { "active" } else { "" }, "aria-current":if tab == "appearance" { "page" } else { "false" }, onclick:move |_|ui.write().settings_tab="appearance".into(), "Appearance" }
@@ -817,6 +818,7 @@ pub fn Settings() -> Element {
         div { key:"{active_tab}", class:if active_tab == "models" || active_tab == "decision-models" { "settings-content models-settings" } else { "settings-content" },
         if tab == "profiles" { ProfileSettings { key:"{profile_id}" } }
         if tab == "providers" { ProviderSettings { key:"{profile_id}" } }
+        if tab == "secrets" { crate::secret_settings::SecretSettings { key:"{profile_id}" } }
         if tab == "models" { ModelFavorites { kind:ModelKind::Chat } }
         if tab == "decision-models" { ModelFavorites { kind:ModelKind::Decision } }
         if tab == "keybinds" { KeybindSettings {} }
@@ -1192,7 +1194,7 @@ fn ProfileSettings() -> Element {
     }
 }
 
-fn form_text(event: &FormEvent, name: &str) -> Option<String> {
+pub(crate) fn form_text(event: &FormEvent, name: &str) -> Option<String> {
     match event.get_first(name)? {
         dioxus::html::FormValue::Text(text) => Some(text),
         dioxus::html::FormValue::File(_) => None,

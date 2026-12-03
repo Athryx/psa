@@ -267,13 +267,16 @@ async fn serve_with_client_config(
     )
     .await?;
     let providers = providers.with_catalog(catalog.handle.clone());
+    let secrets = providers.secrets();
     let publication = Publication::default();
     let runtime = Runtime::start_with_configuration(
         database.clone(),
         publication.clone(),
         providers,
         probes.clone(),
-        Arc::new(psa_components::bundles::BuiltinComponents),
+        Arc::new(psa_components::bundles::BuiltinComponents::new(
+            secrets.clone(),
+        )),
         Some(Arc::new(configuration)),
         default_model_config,
     )
@@ -287,6 +290,7 @@ async fn serve_with_client_config(
         client_key: client_key.into(),
         client_config,
         probes: probes.clone(),
+        secrets,
     });
     // signals http server to stop when anything sent on stopped
     let (stopped, received) = tokio::sync::oneshot::channel();

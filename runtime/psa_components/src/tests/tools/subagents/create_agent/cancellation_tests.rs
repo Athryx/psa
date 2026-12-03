@@ -85,7 +85,7 @@ impl Fixture {
             publication,
             SupervisorClient::new(commands),
             queries.handle(),
-            std::sync::Arc::new(crate::bundles::BuiltinComponents),
+            std::sync::Arc::new(crate::bundles::BuiltinComponents::default()),
         );
         let resources = SessionBundleResources::start(session.id, sessions.clone(), None);
         Self {

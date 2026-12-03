@@ -22,12 +22,11 @@ pub mod subagents;
 mod tests;
 mod traces;
 pub(crate) mod typed_result;
+pub mod web_search;
 
 pub use ask_question::AskQuestionBundle;
 pub use bash::BashBundle;
-pub use builtin::{
-    BuiltinComponents, build_bundle, install_bundles, require_command_support, validate_bundles,
-};
+pub use builtin::{BuiltinComponents, require_command_support, validate_bundles};
 pub use codemode::CodeModeBundle;
 pub use compaction::CompactionBundle;
 pub use completion::{CompletionConfigError, validate_completion_config};
@@ -41,5 +40,6 @@ pub use stop_without_tools::StopWithoutToolsBundle;
 pub use subagents::SubagentsBundle;
 pub use traces::TracesBundle;
 pub use typed_result::TypedResultBundle;
+pub use web_search::WebSearchBundle;
 
 pub use psa_agents::bundles::*;

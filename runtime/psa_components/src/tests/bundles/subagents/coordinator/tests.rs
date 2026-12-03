@@ -23,7 +23,7 @@ async fn fixture() -> (
         publication,
         SupervisorClient::new(sender),
         queries.handle(),
-        std::sync::Arc::new(crate::bundles::BuiltinComponents),
+        std::sync::Arc::new(crate::bundles::BuiltinComponents::default()),
     );
     (
         directory,

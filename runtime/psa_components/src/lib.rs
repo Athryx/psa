@@ -9,6 +9,7 @@ pub mod bundles;
 pub mod codemode_functions;
 pub mod hooks;
 pub mod prompts;
+pub mod secrets;
 pub mod tools;
 pub mod trace_export;
 

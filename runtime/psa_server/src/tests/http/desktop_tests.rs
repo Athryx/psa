@@ -50,7 +50,7 @@ pub(super) async fn fixture() -> (
         publication.clone(),
         ProviderRegistry::default(),
         probes.clone(),
-        std::sync::Arc::new(psa_components::bundles::BuiltinComponents),
+        std::sync::Arc::new(psa_components::bundles::BuiltinComponents::default()),
     )
     .await
     .unwrap();
@@ -60,6 +60,7 @@ pub(super) async fn fixture() -> (
         runtime: runtime.handle.clone(),
         accepting: Arc::new(AtomicBool::new(true)),
         client_key: "test-client-key".into(),
+        secrets: Default::default(),
         client_config: psa::api::ClientConfig {
             default_agent_name: "root".into(),
             default_sandbox_image: None,

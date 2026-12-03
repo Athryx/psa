@@ -114,7 +114,7 @@ async fn with_context<T>(test: impl AsyncFnOnce(&mut AgentContext<'_>) -> T) -> 
         publication.clone(),
         ProviderRegistry::default(),
         probes.clone(),
-        std::sync::Arc::new(crate::bundles::BuiltinComponents),
+        std::sync::Arc::new(crate::bundles::BuiltinComponents::default()),
     )
     .await
     .unwrap();
@@ -572,7 +572,7 @@ async fn bundle_installs_help_only_functions_and_validates_its_configuration() {
         Publication::default(),
         ProviderRegistry::default(),
         ProbeRegistry::start("test-probe-key".into()),
-        std::sync::Arc::new(crate::bundles::BuiltinComponents),
+        std::sync::Arc::new(crate::bundles::BuiltinComponents::default()),
     )
     .await
     .unwrap();
@@ -589,10 +589,10 @@ async fn bundle_installs_help_only_functions_and_validates_its_configuration() {
         BundleConfig::CodeMode,
     ];
 
-    let mut components =
-        crate::bundles::install_bundles(&definition, &agent, &session, Some(&resources.handle()))
-            .await
-            .unwrap();
+    let mut components = crate::bundles::BuiltinComponents::default()
+        .install_bundles(&definition, &agent, &session, Some(&resources.handle()))
+        .await
+        .unwrap();
     let installed: Vec<_> = components
         .codemode_functions
         .iter()
@@ -614,7 +614,9 @@ async fn bundle_installs_help_only_functions_and_validates_its_configuration() {
         first_model_default: true,
     };
     assert!(
-        crate::bundles::build_bundle(&valid, None, &[]).is_err(),
+        crate::bundles::BuiltinComponents::default()
+            .build_bundle(&valid, None, &[])
+            .is_err(),
         "session resources are required"
     );
 

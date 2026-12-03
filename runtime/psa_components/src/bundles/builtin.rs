@@ -4,11 +4,12 @@ use super::{
     AskQuestionBundle, BashBundle, CodeModeBundle, CompactionBundle, DecisionModelsBundle,
     DynBundle, ExtraSystemPromptBundle, FileToolsBundle, GoalBundle, InstallError,
     InstalledComponents, StartupBundle, StopWithoutToolsBundle, SubagentsBundle, TracesBundle,
-    TypedResultBundle,
+    TypedResultBundle, WebSearchBundle,
     session::{SessionBundleHandle, SessionBundleResources},
     subagents::ChildTemplate,
     validate_completion_config,
 };
+use crate::secrets::SecretStore;
 use futures_util::future::BoxFuture;
 use psa::api::{AgentCommand, BundleConfig, BundleId, SessionId};
 use psa_agents::{
@@ -18,86 +19,105 @@ use psa_agents::{
 };
 use psa_store::Session;
 
-/// Construct the owner for one bundle configuration. Subagents and
-/// DecisionModels need the session's shared resources.
-pub fn build_bundle(
-    config: &BundleConfig,
-    resources: Option<&SessionBundleHandle>,
-    child_templates: &[ChildTemplate],
-) -> Result<Box<dyn DynBundle>, InstallError> {
-    let bundle: Box<dyn DynBundle> = match config {
-        BundleConfig::Startup {
-            base_prompt,
-            project_context,
-            cwd,
-            skills,
-        } => Box::new(StartupBundle::new(
-            *base_prompt,
-            *project_context,
-            *cwd,
-            *skills,
-        )),
-        BundleConfig::StopWithoutTools => Box::new(StopWithoutToolsBundle),
-        BundleConfig::ExtraSystemPrompt { prompt } => {
-            Box::new(ExtraSystemPromptBundle::new(prompt.clone()))
-        }
-        BundleConfig::FileTools { read_only } => Box::new(FileToolsBundle::new(*read_only)),
-        BundleConfig::Bash => Box::new(BashBundle::new()),
-        BundleConfig::CodeMode => Box::new(CodeModeBundle::new()),
-        BundleConfig::Goal { interactive_only } => Box::new(GoalBundle::new(*interactive_only)),
-        BundleConfig::AskQuestion { interactive_only } => {
-            Box::new(AskQuestionBundle::new(*interactive_only))
-        }
-        BundleConfig::TypedResult {
-            schema,
-            max_retries,
-        } => Box::new(TypedResultBundle::new(schema.clone(), *max_retries)?),
-        BundleConfig::Subagents => {
-            let resources = resources
-                .ok_or_else(|| InstallError::new("Subagents requires session bundle resources"))?;
-            let mut bundle = SubagentsBundle::with_session(resources);
-            bundle.set_child_templates(child_templates.to_vec());
-            Box::new(bundle)
-        }
-        BundleConfig::Compaction {
-            reserve_tokens,
-            keep_recent_tokens,
-            context_window,
-        } => Box::new(CompactionBundle::new(
-            *reserve_tokens,
-            *keep_recent_tokens,
-            *context_window,
-        )),
-        BundleConfig::Traces => Box::new(TracesBundle),
-        BundleConfig::DecisionModels {
-            models,
-            first_model_default,
-        } => {
-            let resources = resources.ok_or_else(|| {
-                InstallError::new("DecisionModels requires session bundle resources")
-            })?;
-            Box::new(DecisionModelsBundle::new(
-                models,
-                *first_model_default,
-                resources,
-            ))
-        }
-    };
-    Ok(bundle)
+/// The component factory for the built-in bundles. Bundles that call
+/// external services read their API keys from `secrets` when they run.
+#[derive(Clone, Default)]
+pub struct BuiltinComponents {
+    secrets: SecretStore,
 }
 
-/// Install every bundle a definition selects.
-pub async fn install_bundles(
-    definition: &AgentDefinition,
-    agent: &Agent,
-    session: &Session,
-    resources: Option<&SessionBundleHandle>,
-) -> Result<InstalledComponents, InstallError> {
-    let child_templates = load_child_templates(definition, resources).await?;
-    InstalledComponents::install(&definition.bundles, agent, session, |config| {
-        build_bundle(config, resources, &child_templates)
-    })
-    .await
+impl BuiltinComponents {
+    pub fn new(secrets: SecretStore) -> Self {
+        Self { secrets }
+    }
+
+    /// Construct the owner for one bundle configuration. Subagents and
+    /// DecisionModels need the session's shared resources.
+    pub fn build_bundle(
+        &self,
+        config: &BundleConfig,
+        resources: Option<&SessionBundleHandle>,
+        child_templates: &[ChildTemplate],
+    ) -> Result<Box<dyn DynBundle>, InstallError> {
+        let bundle: Box<dyn DynBundle> = match config {
+            BundleConfig::Startup {
+                base_prompt,
+                project_context,
+                cwd,
+                skills,
+            } => Box::new(StartupBundle::new(
+                *base_prompt,
+                *project_context,
+                *cwd,
+                *skills,
+            )),
+            BundleConfig::StopWithoutTools => Box::new(StopWithoutToolsBundle),
+            BundleConfig::ExtraSystemPrompt { prompt } => {
+                Box::new(ExtraSystemPromptBundle::new(prompt.clone()))
+            }
+            BundleConfig::FileTools { read_only } => Box::new(FileToolsBundle::new(*read_only)),
+            BundleConfig::Bash => Box::new(BashBundle::new()),
+            BundleConfig::CodeMode => Box::new(CodeModeBundle::new()),
+            BundleConfig::Goal { interactive_only } => Box::new(GoalBundle::new(*interactive_only)),
+            BundleConfig::AskQuestion { interactive_only } => {
+                Box::new(AskQuestionBundle::new(*interactive_only))
+            }
+            BundleConfig::TypedResult {
+                schema,
+                max_retries,
+            } => Box::new(TypedResultBundle::new(schema.clone(), *max_retries)?),
+            BundleConfig::Subagents => {
+                let resources = resources.ok_or_else(|| {
+                    InstallError::new("Subagents requires session bundle resources")
+                })?;
+                let mut bundle = SubagentsBundle::with_session(resources);
+                bundle.set_child_templates(child_templates.to_vec());
+                Box::new(bundle)
+            }
+            BundleConfig::Compaction {
+                reserve_tokens,
+                keep_recent_tokens,
+                context_window,
+            } => Box::new(CompactionBundle::new(
+                *reserve_tokens,
+                *keep_recent_tokens,
+                *context_window,
+            )),
+            BundleConfig::Traces => Box::new(TracesBundle),
+            BundleConfig::WebSearch { backend } => {
+                Box::new(WebSearchBundle::new(*backend, self.secrets.clone()))
+            }
+            BundleConfig::DecisionModels {
+                models,
+                first_model_default,
+            } => {
+                let resources = resources.ok_or_else(|| {
+                    InstallError::new("DecisionModels requires session bundle resources")
+                })?;
+                Box::new(DecisionModelsBundle::new(
+                    models,
+                    *first_model_default,
+                    resources,
+                ))
+            }
+        };
+        Ok(bundle)
+    }
+
+    /// Install every bundle a definition selects.
+    pub async fn install_bundles(
+        &self,
+        definition: &AgentDefinition,
+        agent: &Agent,
+        session: &Session,
+        resources: Option<&SessionBundleHandle>,
+    ) -> Result<InstalledComponents, InstallError> {
+        let child_templates = load_child_templates(definition, resources).await?;
+        InstalledComponents::install(&definition.bundles, agent, session, |config| {
+            self.build_bundle(config, resources, &child_templates)
+        })
+        .await
+    }
 }
 
 /// Permitted child templates for the Subagents bundle, which installs synchronously.
@@ -164,10 +184,6 @@ fn uses_subagents(definition: &AgentDefinition) -> bool {
         .any(|bundle| bundle.id() == BundleId::Subagents)
 }
 
-/// The component factory for the built-in bundles.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct BuiltinComponents;
-
 impl ComponentFactory for BuiltinComponents {
     fn validate_bundles(&self, bundles: &[BundleConfig]) -> Result<(), String> {
         validate_bundles(bundles)
@@ -219,7 +235,8 @@ impl ComponentFactory for BuiltinComponents {
                     })
                 })
                 .transpose()?;
-            install_bundles(definition, agent, session, resources).await
+            self.install_bundles(definition, agent, session, resources)
+                .await
         })
     }
 }

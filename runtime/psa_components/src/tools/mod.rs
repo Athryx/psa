@@ -12,6 +12,8 @@ mod read;
 mod record_result;
 mod reset_codemode;
 pub(crate) mod subagents;
+mod web_extract;
+mod web_search;
 mod write;
 
 pub use ask_question::AskQuestion;
@@ -25,6 +27,8 @@ pub use read::Read;
 pub use record_result::RecordResult;
 pub use reset_codemode::ResetCodeMode;
 pub use subagents::{CreateAgent, ListAgents, SendMessage, WaitMessage};
+pub use web_extract::WebExtract;
+pub use web_search::WebSearch;
 pub use write::Write;
 
 #[cfg(test)]
@@ -60,5 +64,7 @@ pub fn tool_definition(id: ToolId) -> Option<ToolDefinition> {
         ToolId::ListAgents => ListAgents::definition(),
         ToolId::ExportTrace => ExportTrace::definition(),
         ToolId::ListSessions => ListSessions::definition(),
+        ToolId::WebSearch => WebSearch::definition(),
+        ToolId::WebExtract => WebExtract::definition(),
     })
 }

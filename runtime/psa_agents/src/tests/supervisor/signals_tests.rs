@@ -81,6 +81,7 @@ impl Fixture {
             received,
             workers: HashMap::new(),
             components: HashMap::new(),
+            component_descriptions: HashMap::new(),
             session_resources: HashMap::new(),
             steering: HashMap::new(),
             runs: HashMap::new(),
@@ -288,6 +289,39 @@ async fn commands_are_not_steering_and_run_without_starting_runs() {
         fixture.boundary(AgentState::Idle).await,
         BoundaryReply::Stop
     ));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn describing_components_does_not_wait_for_a_live_worker() {
+    let mut fixture = Fixture::with_bundles(vec![psa::api::BundleConfig::Compaction {
+        reserve_tokens: 0,
+        keep_recent_tokens: 0,
+        context_window: None,
+    }])
+    .await;
+    let first = fixture
+        .manager
+        .describe_components(fixture.session, fixture.agent)
+        .await
+        .unwrap();
+
+    // A running worker holds its components lock until it exits.
+    let components = Arc::clone(&fixture.manager.components[&fixture.agent]);
+    let _held = components.lock().await;
+    let described = tokio::time::timeout(
+        Duration::from_secs(5),
+        fixture
+            .manager
+            .describe_components(fixture.session, fixture.agent),
+    )
+    .await
+    .expect("describing components must not wait for the worker's lock")
+    .unwrap();
+    assert_eq!(described, first);
+    assert!(!described.bundles.is_empty());
+
+    drop(_held);
     fixture.close().await;
 }
 

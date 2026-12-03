@@ -3,7 +3,7 @@ use actors::{Mailbox, MailboxHandle, mailbox};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use psa::api::probes::*;
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{Semaphore, mpsc, mpsc::error::TrySendError, oneshot, watch};
 
 #[derive(Debug, thiserror::Error, Clone)]
 pub enum ProbeError {
@@ -578,10 +578,20 @@ impl ConnectionActor {
 
 impl Entry {
     fn send_event(&self, event: Event) -> Result<(), ProbeError> {
-        match event {
-            Event::Signal { signal } => self.signals.try_send(signal).map_err(|_| invalid_frame()),
-            event => self.events.try_send(event).map_err(|_| invalid_frame()),
+        let overrun = match event {
+            Event::Signal { signal } => {
+                matches!(self.signals.try_send(signal), Err(TrySendError::Full(_)))
+            }
+            event => matches!(self.events.try_send(event), Err(TrySendError::Full(_))),
+        };
+
+        // A closed receiver means the Call was dropped and its Cancel is still
+        // on the way; frames the peer sent before seeing it are discarded. Only
+        // a peer that exceeds its credit violates the protocol.
+        if overrun {
+            return Err(invalid_frame());
         }
+        Ok(())
     }
 }
 
@@ -731,6 +741,22 @@ mod tests {
 #[cfg(test)]
 mod cancellation_tests {
     use super::*;
+    #[tokio::test]
+    async fn late_frames_for_a_dropped_call_are_discarded() {
+        let (mailbox, _received) = actors::channel(4);
+        let (entry, call) = create_call(1, &mailbox);
+        drop(call);
+
+        // The peer may still deliver data and completion before the Cancel lands.
+        let data = entry.send_event(Event::Data {
+            stream: 1,
+            bytes: vec![1, 2, 3],
+        });
+        assert!(data.is_ok());
+        assert!(entry.send_event(Event::Complete { status: None }).is_ok());
+        assert!(entry.send_event(Event::Signal { signal: 15 }).is_ok());
+    }
+
     #[tokio::test]
     async fn cancelled_event_poll_retains_data_while_credit_enqueue_is_blocked() {
         let (mailbox, mut received) = actors::channel(1);

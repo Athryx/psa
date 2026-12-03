@@ -37,6 +37,8 @@ pub struct ProviderRegistry {
     /// concurrent refreshes would sign the server out.
     writes: Arc<tokio::sync::Mutex<()>>,
     logins: Arc<Mutex<HashMap<uuid::Uuid, LoginEntry>>>,
+    /// Named secrets for bundles, stored in the same auth file.
+    secrets: crate::secrets::SecretStore,
 }
 
 /// Provider clients and the credentials they were built from, replaced together.
@@ -193,13 +195,26 @@ impl ProviderRegistry {
 
         Ok(Self {
             snapshot: Arc::new(RwLock::new(parse_snapshot(&contents)?)),
+            secrets: crate::secrets::SecretStore::parse(&contents)?,
             ..Self::default()
         })
     }
 
     pub fn with_auth_path(mut self, path: PathBuf) -> Self {
+        self.secrets = self.secrets.with_auth_path(path.clone());
         self.auth_path = Some(path);
         self
+    }
+
+    /// Replace the secret store, for registries built without an auth file.
+    pub fn with_secrets(mut self, secrets: crate::secrets::SecretStore) -> Self {
+        self.secrets = secrets;
+        self
+    }
+
+    /// The bundles' secrets, saved in the same auth file as provider credentials.
+    pub fn secrets(&self) -> crate::secrets::SecretStore {
+        self.secrets.clone()
     }
 
     /// Persist and publish a complete validated snapshot while holding the shared file lock.

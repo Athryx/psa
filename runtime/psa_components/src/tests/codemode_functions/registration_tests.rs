@@ -63,7 +63,8 @@ async fn registry_follows_bundle_installation_and_cleanup() {
             interactive_only: true,
         },
     ];
-    let mut components = crate::bundles::install_bundles(&definition, &agent, &session, None)
+    let mut components = crate::bundles::BuiltinComponents::default()
+        .install_bundles(&definition, &agent, &session, None)
         .await
         .unwrap();
     let names: Vec<_> = components
@@ -96,7 +97,8 @@ async fn writable_files_and_interactive_question_are_installed() {
             interactive_only: true,
         },
     ];
-    let mut components = crate::bundles::install_bundles(&definition, &agent, &session, None)
+    let mut components = crate::bundles::BuiltinComponents::default()
+        .install_bundles(&definition, &agent, &session, None)
         .await
         .unwrap();
     let names: Vec<_> = components

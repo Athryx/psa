@@ -49,6 +49,8 @@ fn every_tool_identity_has_metadata_without_runtime_resources() {
         (ToolId::SendMessage, "send_message"),
         (ToolId::WaitMessage, "wait_message"),
         (ToolId::ListAgents, "list_agents"),
+        (ToolId::WebSearch, "web_search"),
+        (ToolId::WebExtract, "web_extract"),
     ] {
         assert_eq!(tool_definition(id).unwrap().name, name);
     }
