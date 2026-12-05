@@ -266,6 +266,15 @@ pub enum StreamMessage {
         /// Latest provisional event revision.
         pending: PendingEvent,
     },
+    /// Appends to a provisional event already seen at `delta.base_revision`.
+    ///
+    /// Streaming output is published this way after the first revision. A client
+    /// whose copy is at another revision ignores older deltas and should reload
+    /// on a gap; the next full [`StreamMessage::Upsert`] or commit also replaces it.
+    Delta {
+        /// Appends from the previous revision.
+        delta: crate::api::PendingDelta,
+    },
     /// Publishes a committed transcript event.
     Committed {
         /// Committed event and its session location.

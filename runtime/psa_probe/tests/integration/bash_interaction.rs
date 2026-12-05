@@ -142,8 +142,36 @@ async fn bash_foreground_success_deletes_log_but_failure_retains_it() {
         assert_eq!(finished.exit_code, Some(7));
         assert_eq!(finished.log_path, Some(failed_log.clone()));
 
+        let killed = bash
+            .execute(
+                probe.clone(),
+                Command::new("bash", harness.dir.path())
+                    .args(["-c", "printf crash; kill -SEGV $$"]),
+                None,
+                Duration::from_secs(3),
+                cancellation(&mut cancellations),
+            )
+            .await
+            .unwrap();
+        assert!(!killed.running);
+        assert_eq!((killed.exit_code, killed.signal), (None, Some(11)));
+        let killed_log = killed
+            .log_path
+            .clone()
+            .expect("killed command keeps its log");
+        let finished = bash
+            .interact(
+                killed.name,
+                None,
+                Duration::ZERO,
+                cancellation(&mut cancellations),
+            )
+            .await
+            .unwrap();
+        assert_eq!(finished.signal, Some(11));
+
         bundle.cleanup().await.unwrap();
-        remove_logs(&probe, &[failed_log]).await;
+        remove_logs(&probe, &[failed_log, killed_log]).await;
         harness.stop().await;
     })
     .await

@@ -1437,7 +1437,7 @@ async fn http_tools_hooks_usage_streaming_and_reconnect() {
         loop {
             let event = stream.next().await.unwrap().unwrap();
             match event.message {
-                StreamMessage::Upsert { .. } => pending_seen = true,
+                StreamMessage::Upsert { .. } | StreamMessage::Delta { .. } => pending_seen = true,
                 StreamMessage::Committed { event, pending_id } => {
                     promoted |= pending_id.is_some();
                     durable.push(event);

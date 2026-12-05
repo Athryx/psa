@@ -21,8 +21,10 @@ pub(super) struct BashResult {
     session_name: String,
     /// Output since the previous call; head and tail only when long.
     output: String,
-    /// None while running or when the command was killed.
+    /// None while running or when the command was killed by a signal.
     exit_code: Option<i32>,
+    /// Signal that killed the command, if it did not exit normally.
+    signal: Option<i32>,
     running: bool,
     /// Spawn or signal error.
     error: Option<String>,
@@ -186,11 +188,37 @@ fn format_size(bytes: usize) -> String {
     }
 }
 
+/// Names the common Linux signals, as in "SIGKILL (signal 9)".
+fn describe_signal(signal: i32) -> String {
+    let name = match signal {
+        1 => "SIGHUP",
+        2 => "SIGINT",
+        3 => "SIGQUIT",
+        4 => "SIGILL",
+        5 => "SIGTRAP",
+        6 => "SIGABRT",
+        7 => "SIGBUS",
+        8 => "SIGFPE",
+        9 => "SIGKILL",
+        10 => "SIGUSR1",
+        11 => "SIGSEGV",
+        12 => "SIGUSR2",
+        13 => "SIGPIPE",
+        14 => "SIGALRM",
+        15 => "SIGTERM",
+        24 => "SIGXCPU",
+        25 => "SIGXFSZ",
+        _ => return format!("signal {signal}"),
+    };
+    format!("{name} (signal {signal})")
+}
+
 pub(super) fn format_result(result: CollectedOutput, mode: ResultMode) -> ToolOutput {
     let fields = BashResult {
         session_name: result.name.clone(),
         output: result.output.content.clone(),
         exit_code: result.exit_code,
+        signal: result.signal,
         running: result.running,
         error: result.error.clone(),
         elapsed: result.elapsed.as_secs_f64(),
@@ -205,7 +233,11 @@ pub(super) fn format_result(result: CollectedOutput, mode: ResultMode) -> ToolOu
 
 fn format_text(result: CollectedOutput, mode: ResultMode) -> ToolOutput {
     let t = &result.output.truncation;
-    let failed = result.error.is_some() || result.exit_code.is_some_and(|code| code != 0);
+    // A signal from this call's own close is expected; any other one killed the command.
+    let killed = result.signal.filter(|_| !result.stopped);
+    let failed = result.error.is_some()
+        || result.exit_code.is_some_and(|code| code != 0)
+        || killed.is_some();
     let foreground_success =
         mode == ResultMode::Initial && !result.running && !failed && result.exit_code == Some(0);
     let empty = if foreground_success && !t.truncated {
@@ -288,6 +320,11 @@ fn format_text(result: CollectedOutput, mode: ResultMode) -> ToolOutput {
             text.push_str(&prompts::truncate_middle(error, 51_200));
         } else if let Some(code) = result.exit_code {
             text.push_str(&format!("Command exited with code {code}"));
+        } else if let Some(signal) = killed {
+            text.push_str(&format!(
+                "Command was killed by {}",
+                describe_signal(signal)
+            ));
         }
     } else {
         let suffix = if mention_log {
@@ -332,6 +369,7 @@ mod tests {
             waited: Duration::from_millis(2400),
             running: false,
             exit_code: Some(0),
+            signal: None,
             error: None,
             stopped: false,
             already_finished: false,
@@ -487,7 +525,28 @@ mod tests {
                 text(format_result(result, mode)),
                 ("oops\n\n[Command ran for 12.4s]\nwrite failed".into(), true)
             );
+            let mut result = collected("oops");
+            result.exit_code = None;
+            result.signal = Some(11);
+            assert_eq!(
+                text(format_result(result, mode)),
+                (
+                    "oops\n\n[Command ran for 12.4s]\nCommand was killed by SIGSEGV (signal 11)"
+                        .into(),
+                    true
+                )
+            );
         }
+        assert_eq!(describe_signal(64), "signal 64");
+
+        // close_bash's own kill is not a failure.
+        let mut result = collected("");
+        result.exit_code = None;
+        result.signal = Some(9);
+        result.stopped = true;
+        let (output, error) = text(format_result(result, ResultMode::Close));
+        assert!(!error);
+        assert!(output.starts_with("(no new output)\n\n[Closed bash session bash1."));
     }
 
     #[test]

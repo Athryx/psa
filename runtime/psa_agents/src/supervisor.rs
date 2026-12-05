@@ -902,21 +902,36 @@ impl Supervisor {
             if let Err(error) = self.start_run(agent, session).await {
                 tracing::error!(agent = agent.0, %error, "failed to start logical agent run");
                 self.cleanup_failed = true;
+                // The unanswered worker fails, and its recovery reports the
+                // dequeued request; the rejections are reported here.
+                self.publish_request_failures(session, agent, rejected)
+                    .await;
                 return;
             }
         }
         let _ = reply.send(response);
 
-        for (request_id, reason) in rejected {
-            self.publication
-                .lock_state()
-                .await
-                .publish(StreamMessage::RequestFailed {
-                    session_id: session,
-                    agent_id: agent,
-                    request_id,
-                    message: reason.into(),
-                });
+        self.publish_request_failures(session, agent, rejected)
+            .await;
+    }
+
+    async fn publish_request_failures(
+        &self,
+        session: SessionId,
+        agent: AgentId,
+        failures: Vec<(RequestId, &'static str)>,
+    ) {
+        if failures.is_empty() {
+            return;
+        }
+        let publication = self.publication.lock_state().await;
+        for (request_id, message) in failures {
+            publication.publish(StreamMessage::RequestFailed {
+                session_id: session,
+                agent_id: agent,
+                request_id,
+                message: message.into(),
+            });
         }
     }
 
@@ -1329,6 +1344,22 @@ impl Supervisor {
         // Do not clear the signal during retirement: queued requests move to
         // the next generation without changing their steering availability.
         if !self.shutting_down && (!worker.queue.is_empty() || !worker.lifecycle.is_empty()) {
+            // Commands that are run report the failure through their dropped
+            // reply; everything else queued is reported on the stream.
+            let unreported: Vec<_> = worker
+                .queue
+                .iter()
+                .filter(|item| {
+                    !matches!(
+                        item,
+                        QueuedItem::Command(QueuedCommand {
+                            work: CommandWork::Run { .. },
+                            ..
+                        })
+                    )
+                })
+                .map(|item| (item.id().to_owned(), "agent worker could not be restarted"))
+                .collect();
             if self
                 .spawn_worker(agent, worker.session, worker.queue, worker.lifecycle)
                 .await
@@ -1337,6 +1368,8 @@ impl Supervisor {
                 return;
             }
             self.cleanup_failed = true;
+            self.publish_request_failures(worker.session, agent, unreported)
+                .await;
         }
 
         self.refresh_steering(agent);
@@ -1353,15 +1386,12 @@ impl Supervisor {
     ) -> Result<(), AgentError> {
         tracing::error!(agent = agent.0, %error, "agent worker failed");
         if let Some(request_id) = &worker.in_flight {
-            self.publication
-                .lock_state()
-                .await
-                .publish(StreamMessage::RequestFailed {
-                    session_id: worker.session,
-                    agent_id: agent,
-                    request_id: request_id.clone(),
-                    message: "worker exited; request disposition is unknown".into(),
-                });
+            let failure = (
+                request_id.clone(),
+                "worker exited; request disposition is unknown",
+            );
+            self.publish_request_failures(worker.session, agent, vec![failure])
+                .await;
         }
 
         recover_agent(&self.db, &self.publication, agent).await?;

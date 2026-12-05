@@ -33,6 +33,16 @@ mod sync_dir_tests;
 #[path = "tests/operations/seed_transfer_tests.rs"]
 mod seed_transfer_tests;
 
+#[cfg(test)]
+#[path = "tests/operations/file_operation_tests.rs"]
+mod file_operation_tests;
+
+/// Encoded size of one `Entries` event's entries. A batch and its envelope stay
+/// well under the connection's 1 MiB message limit, and the listing limits in
+/// `read_directory` keep even a fully escaped listing to a few batches, inside a
+/// call's event queue.
+const ENTRIES_BATCH_BYTES: usize = 512 * 1024;
+
 static ARCHIVE_WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 type PublicationLocks = HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>;
 static DIRECTORY_PUBLICATIONS: LazyLock<tokio::sync::Mutex<PublicationLocks>> =
@@ -179,15 +189,22 @@ async fn execute_filesystem_operation(operation: Operation, call: &mut Call) -> 
         }
         Operation::WriteFile { path, append } => {
             require_absolute(&path)?;
-            let mut file = tokio::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .append(append)
-                .truncate(!append)
-                .open(path)
-                .await?;
-            receive_writer(&mut file, call).await?;
-            file.sync_all().await?;
+            if append || !is_replaceable(&path).await? {
+                let mut file = tokio::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .append(append)
+                    .truncate(!append)
+                    .open(path)
+                    .await?;
+                receive_writer(&mut file, call).await?;
+                // Devices and FIFOs have nothing to sync, and may reject it.
+                if file.metadata().await?.is_file() {
+                    file.sync_all().await?;
+                }
+            } else {
+                replace_file(&path, call).await?;
+            }
         }
         Operation::CreateDir { path } => {
             require_absolute(&path)?;
@@ -196,7 +213,9 @@ async fn execute_filesystem_operation(operation: Operation, call: &mut Call) -> 
         Operation::ListDir { path } => {
             require_absolute(&path)?;
             let entries = read_directory(&path).await?;
-            call.sender.event(Event::Entries { entries }).await?;
+            for entries in batch_entries(entries)? {
+                call.sender.event(Event::Entries { entries }).await?;
+            }
         }
         Operation::DownloadDir { .. }
         | Operation::UploadDir { .. }
@@ -251,6 +270,97 @@ async fn read_directory(path: &Path) -> Result<Vec<DirectoryEntry>> {
 
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(entries)
+}
+
+/// Splits a listing into events that each fit a connection message.
+fn batch_entries(entries: Vec<DirectoryEntry>) -> Result<Vec<Vec<DirectoryEntry>>> {
+    let mut batches = Vec::new();
+    let mut batch = Vec::new();
+    let mut bytes = 0;
+    for entry in entries {
+        let size = serde_json::to_vec(&entry)?.len() + 1;
+        if bytes + size > ENTRIES_BATCH_BYTES && !batch.is_empty() {
+            batches.push(std::mem::take(&mut batch));
+            bytes = 0;
+        }
+        bytes += size;
+        batch.push(entry);
+    }
+    if !batch.is_empty() {
+        batches.push(batch);
+    }
+    Ok(batches)
+}
+
+/// Whether a whole-file write can go through a renamed temporary file: the
+/// path, after following symlinks, is a regular file or does not exist yet.
+/// Devices, FIFOs and the like are written in place.
+async fn is_replaceable(path: &Path) -> Result<bool> {
+    match tokio::fs::metadata(path).await {
+        Ok(metadata) => Ok(metadata.is_file()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Writes stream 0 to a temporary file beside the target and renames it into
+/// place once complete, so a failed or cancelled transfer leaves the original
+/// untouched. A symlinked target keeps its link, and an existing file keeps its
+/// mode and, where permitted, its owner.
+async fn replace_file(path: &Path, call: &mut Call) -> Result<()> {
+    let target = match tokio::fs::canonicalize(path).await {
+        Ok(target) => target,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_owned(),
+        Err(error) => return Err(error.into()),
+    };
+    let parent = target
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?
+        .to_owned();
+    let existing = match tokio::fs::metadata(&target).await {
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+
+    let temporary = tokio::task::spawn_blocking(move || {
+        let temporary = tempfile::Builder::new()
+            .prefix(".psa-write-")
+            // New files get the usual 0666 less the umask, like a plain create.
+            .permissions(std::fs::Permissions::from_mode(0o666))
+            .tempfile_in(parent)?;
+        if let Some(existing) = &existing {
+            use std::os::unix::fs::MetadataExt;
+            // Only a privileged probe can give the file back to another owner.
+            // Ownership goes first: changing it clears set-ID mode bits.
+            let _ = std::os::unix::fs::fchown(
+                temporary.as_file(),
+                Some(existing.uid()),
+                Some(existing.gid()),
+            );
+            temporary
+                .as_file()
+                .set_permissions(std::fs::Permissions::from_mode(existing.mode() & 0o7777))?;
+        }
+        io::Result::Ok(temporary)
+    })
+    .await??;
+    // Dropping the path on any early return removes the temporary file.
+    let (file, temporary) = temporary.into_parts();
+    let mut file = tokio::fs::File::from_std(file);
+    receive_writer(&mut file, call).await?;
+    file.sync_all().await?;
+    drop(file);
+
+    tokio::task::spawn_blocking(move || {
+        temporary.persist(&target)?;
+        if let Some(parent) = target.parent() {
+            std::fs::File::open(parent)?.sync_all()?;
+        }
+        io::Result::Ok(())
+    })
+    .await??;
+    Ok(())
 }
 
 async fn send_reader(

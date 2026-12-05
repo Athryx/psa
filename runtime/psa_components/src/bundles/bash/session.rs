@@ -66,6 +66,7 @@ struct Session {
     started: Instant,
     ended: Option<Instant>,
     exit_code: Option<i32>,
+    signal: Option<i32>,
     error: Option<String>,
     log_failed: bool,
     collector: Option<Collector>,
@@ -104,6 +105,7 @@ pub(super) async fn start(
                 started,
                 ended: None,
                 exit_code: None,
+                signal: None,
                 error: None,
                 log_failed: false,
                 collector: Some(Collector { collect, reply }),
@@ -312,8 +314,8 @@ impl Session {
                 }
             }
             Ok(Event::Complete { status }) => {
-                // The extension treats signal-only (None) exit codes as success.
-                self.exit_code = status.and_then(|status| status.code);
+                self.exit_code = status.as_ref().and_then(|status| status.code);
+                self.signal = status.and_then(|status| status.signal);
                 self.ended = Some(Instant::now());
             }
             Ok(Event::Cancelled) => {
@@ -363,6 +365,7 @@ impl Session {
             waited,
             running: self.ended.is_none(),
             exit_code: self.exit_code,
+            signal: self.signal,
             error: self.error.clone(),
             stopped: self.stopped,
             already_finished: false,
@@ -427,9 +430,11 @@ impl Session {
         let ended = self.ended.unwrap_or_else(Instant::now);
         let record = FinishedSession {
             exit_code: self.exit_code,
+            signal: self.signal,
             error: self.error.clone(),
             elapsed: ended.duration_since(self.started),
             log_path: (!self.log_deleted).then(|| self.log_path.clone()),
+            stopped: self.stopped,
         };
         let _ = self.registry.send(Removal {
             name: self.name.clone(),

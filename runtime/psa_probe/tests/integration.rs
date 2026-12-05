@@ -20,6 +20,8 @@ mod bash_bundle;
 mod bash_interaction;
 #[path = "integration/discovery.rs"]
 mod discovery;
+#[path = "integration/file_operations.rs"]
+mod file_operations;
 
 struct Harness {
     dir: tempfile::TempDir,

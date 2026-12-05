@@ -55,6 +55,8 @@ pub struct CollectedOutput {
     pub waited: Duration,
     pub running: bool,
     pub exit_code: Option<i32>,
+    /// Signal that terminated the command, when it did not exit normally.
+    pub signal: Option<i32>,
     pub error: Option<String>,
     /// This call (close_bash) killed the process.
     pub stopped: bool,

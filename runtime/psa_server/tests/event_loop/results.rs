@@ -358,7 +358,9 @@ async fn result_only_pages_and_sse_filter_before_pagination_without_changing_cur
                     assert!(matches!(event.event.kind, EventType::Result(_)));
                     break;
                 }
-                StreamMessage::Upsert { .. } | StreamMessage::Removed { .. } => {
+                StreamMessage::Upsert { .. }
+                | StreamMessage::Delta { .. }
+                | StreamMessage::Removed { .. } => {
                     panic!("result streams must not expose provisional drafts")
                 }
                 _ => {}

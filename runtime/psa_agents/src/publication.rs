@@ -3,7 +3,8 @@
 use super::{AgentError, AgentId, agent_projection::AgentProjection};
 use psa::api::events::*;
 use psa::api::{
-    ClientQueryId, ClientQueryRequest, EventEnvelope, PendingEvent, PendingEventId, StreamMessage,
+    ClientQueryId, ClientQueryRequest, EventEnvelope, PendingDelta, PendingEvent, PendingEventId,
+    StreamMessage,
 };
 use psa_store::NewEvent;
 use psa_store::{AddEventResult, Database, DbError, EventBatchItem, SessionId};
@@ -27,7 +28,8 @@ pub struct Publication {
 }
 
 pub struct PublicationState {
-    pub(crate) pending: HashMap<PendingEventId, PendingEvent>,
+    /// Shared so `upsert` can diff against an item outside this gate.
+    pub(crate) pending: HashMap<PendingEventId, Arc<PendingEvent>>,
     /// Read projection of runtime queries, updated by the query actor under this gate.
     pub(crate) queries: HashMap<ClientQueryId, ClientQueryRequest>,
     /// Published activity projection, maintained by the worker supervisor.
@@ -171,17 +173,43 @@ impl Publication {
         id: PendingEventId,
         kind: EventType,
     ) {
-        let mut state = self.lock_state().await;
-        let revision = state.pending.get(&id).map_or(1, |item| item.revision + 1);
-        let pending = PendingEvent {
+        // Diffing serializes the whole event, so it runs outside the gate that
+        // every session's commits and subscriptions share.
+        let previous = self.lock_state().await.pending.get(&id).cloned();
+        let mut pending = PendingEvent {
             id: id.clone(),
-            revision,
+            revision: previous.as_ref().map_or(1, |item| item.revision + 1),
             session_id,
             agent_id,
             kind,
         };
-        state.pending.insert(id, pending.clone());
-        state.publish(StreamMessage::Upsert { pending });
+        // Streaming output usually only appends, so send the new part instead
+        // of the whole event.
+        let delta = previous
+            .as_deref()
+            .and_then(|previous| PendingDelta::between(previous, &pending));
+
+        let mut state = self.lock_state().await;
+        let current = state.pending.get(&id);
+        let unchanged = match (&previous, current) {
+            (Some(previous), Some(current)) => Arc::ptr_eq(previous, current),
+            (None, None) => true,
+            _ => false,
+        };
+        let message = match delta {
+            // Skip revisions that change nothing.
+            Some(delta) if unchanged && delta.ops.is_empty() => return,
+            Some(delta) if unchanged => StreamMessage::Delta { delta },
+            _ => {
+                // The item moved on while diffing; publish this revision whole.
+                pending.revision = current.map_or(1, |item| item.revision + 1);
+                StreamMessage::Upsert {
+                    pending: pending.clone(),
+                }
+            }
+        };
+        state.pending.insert(id, Arc::new(pending));
+        state.publish(message);
     }
 
     pub async fn discard_pending(&self, agent: AgentId) {
@@ -190,14 +218,14 @@ impl Publication {
             .pending
             .values()
             .filter(|item| item.agent_id == agent)
-            .cloned()
+            .map(|item| (item.id.clone(), item.session_id))
             .collect();
-        for item in items {
-            state.pending.remove(&item.id);
+        for (id, session_id) in items {
+            state.pending.remove(&id);
             state.publish(StreamMessage::Removed {
-                session_id: item.session_id,
+                session_id,
                 agent_id: agent,
-                id: item.id,
+                id,
             });
         }
     }
@@ -340,7 +368,7 @@ impl PublicationState {
             .pending
             .values()
             .filter(|item| item.session_id == session && agent.is_none_or(|id| item.agent_id == id))
-            .cloned()
+            .map(|item| PendingEvent::clone(item))
             .collect();
         pending.sort_by(|a, b| a.id.cmp(&b.id));
         pending
@@ -416,5 +444,45 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    fn thinking(summary: &str) -> EventType {
+        EventType::Thinking(Thinking {
+            contents: llm_api::api::Reasoning {
+                summary: vec![summary.to_owned()],
+                opaque_state: None,
+            },
+            metadata: Default::default(),
+        })
+    }
+
+    #[tokio::test]
+    async fn growing_pending_events_publish_deltas() {
+        let publication = Publication::default();
+        let mut received = publication.lock_state().await.subscribe();
+        let (session, agent) = (SessionId(1), AgentId(2));
+        for text in ["a", "ab", "ab", "rewritten"] {
+            publication
+                .upsert(session, agent, "turn:0".into(), thinking(text))
+                .await;
+        }
+
+        let StreamMessage::Upsert { pending } = received.try_recv().unwrap() else {
+            panic!("the first revision is sent whole");
+        };
+        assert_eq!(pending.revision, 1);
+        let StreamMessage::Delta { delta } = received.try_recv().unwrap() else {
+            panic!("an append is sent as a delta");
+        };
+        assert_eq!((delta.base_revision, delta.revision), (1, 2));
+        assert!(
+            matches!(&delta.ops[..], [psa::api::PendingDeltaOp::AppendText { text, .. }] if text == "b")
+        );
+        // The unchanged revision is skipped, so the rewrite is revision 3.
+        let StreamMessage::Upsert { pending } = received.try_recv().unwrap() else {
+            panic!("a rewrite is sent whole");
+        };
+        assert_eq!(pending.revision, 3);
+        assert!(received.try_recv().is_err());
     }
 }

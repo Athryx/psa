@@ -942,7 +942,7 @@ const STREAM_FRAME: Duration = Duration::from_millis(16);
 const MAX_STREAM_BATCH: usize = 128;
 
 /// Backpressure bounds both queued payloads and reducer work per frame. Only
-/// adjacent provisional replacements are compacted; all other ordering is kept.
+/// adjacent updates to one provisional item are compacted; all other ordering is kept.
 #[derive(Default)]
 struct StreamBatch {
     messages: Vec<StreamMessage>,
@@ -952,6 +952,13 @@ struct StreamBatch {
 impl StreamBatch {
     fn push(&mut self, message: StreamMessage) {
         self.received += 1;
+        let message = match message {
+            StreamMessage::Delta { delta } => match self.compact_delta(delta) {
+                Some(delta) => StreamMessage::Delta { delta },
+                None => return,
+            },
+            message => message,
+        };
         if let (
             Some(StreamMessage::Upsert { pending: previous }),
             StreamMessage::Upsert { pending },
@@ -970,6 +977,22 @@ impl StreamBatch {
         self.messages.push(message);
     }
 
+    /// Folds a delta into a queued update of the same item, returning it when
+    /// it has to be queued on its own.
+    fn compact_delta(&mut self, delta: PendingDelta) -> Option<PendingDelta> {
+        match self.messages.last_mut() {
+            Some(StreamMessage::Upsert { pending }) => match pending.apply_delta(&delta) {
+                Ok(()) => None,
+                Err(_) => Some(delta),
+            },
+            Some(StreamMessage::Delta { delta: previous }) if delta.follows(previous) => {
+                previous.merge_following(delta);
+                None
+            }
+            _ => Some(delta),
+        }
+    }
+
     fn is_full(&self) -> bool {
         self.received >= MAX_STREAM_BATCH
     }
@@ -978,6 +1001,7 @@ impl StreamBatch {
 fn message_target(message: &StreamMessage) -> Option<TranscriptTarget> {
     let (session_id, agent_id) = match message {
         StreamMessage::Upsert { pending } => (pending.session_id, pending.agent_id),
+        StreamMessage::Delta { delta } => (delta.session_id, delta.agent_id),
         StreamMessage::Committed { event, .. } => (event.session_id, event.agent_id),
         StreamMessage::Removed {
             session_id,
@@ -1042,6 +1066,10 @@ fn transcript_may_change(transcript: &Transcript, message: &StreamMessage) -> bo
             .pending
             .get(&pending.id)
             .is_none_or(|old| old.revision < pending.revision),
+        StreamMessage::Delta { delta } => transcript
+            .pending
+            .get(&delta.id)
+            .is_none_or(|old| old.revision < delta.revision),
         StreamMessage::ClientQueryRequested { query } => {
             transcript.queries.get(&query.id) != Some(query)
         }
@@ -1102,7 +1130,7 @@ fn has_message_destination(
 
 fn message_is_immediate(message: &StreamMessage) -> bool {
     match message {
-        StreamMessage::Upsert { .. } => false,
+        StreamMessage::Upsert { .. } | StreamMessage::Delta { .. } => false,
         StreamMessage::Committed { event, .. } => matches!(
             event.event.kind,
             psa::api::events::EventType::StatusChange(_)
@@ -1235,6 +1263,11 @@ async fn consume_session_stream(
         if ui.peek().generation != generation {
             return Ok(());
         }
+        if needs_resync(&ui.peek(), targets) {
+            return Err(ClientError::Stream(
+                "Transcript missed a pending update".into(),
+            ));
+        }
         let item = tokio::select! {
             biased;
             _ = tokio::time::sleep_until(deadline), if batch.received > 0 => {
@@ -1275,6 +1308,16 @@ async fn consume_session_stream(
             deadline = Instant::now() + STREAM_FRAME;
         }
     }
+}
+
+/// A transcript that missed a provisional update reloads through a new bootstrap.
+fn needs_resync(state: &Ui, targets: &[TranscriptTarget]) -> bool {
+    targets.iter().any(|target| {
+        state
+            .transcripts
+            .get(target)
+            .is_some_and(|transcript| transcript.needs_resync)
+    })
 }
 
 fn advancing_history_cursor(

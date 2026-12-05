@@ -352,6 +352,22 @@ impl App {
         self.message = Some(StatusMessage::Error(message.into()));
     }
 
+    /// Reload the open agent after its transcript missed a streamed update.
+    /// Events still buffered from the old stream carry the previous generation
+    /// and are ignored; the new stream's history replaces the transcript.
+    fn resync_view(&mut self) {
+        let Some(view) = self.view.as_mut() else {
+            return;
+        };
+        self.generation += 1;
+        view.follow.abort();
+        view.follow = self
+            .network
+            .follow_agent(self.generation, view.session_id, view.agent_id);
+        view.generation = self.generation;
+        view.connection = "reconnecting".into();
+    }
+
     /// Show `agent_id`'s transcript, following its events.
     pub fn open_agent(&mut self, session_id: SessionId, agent_id: AgentId) {
         self.draft = None;
@@ -488,6 +504,9 @@ impl App {
                     _ => {}
                 }
                 view.transcript.apply(message);
+                if view.transcript.needs_resync {
+                    self.resync_view();
+                }
                 self.open_pending_question();
             }
             AppEvent::Connection { generation, status } => {
@@ -617,3 +636,7 @@ impl App {
         self.load_draft_configs();
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/tui/app/tests.rs"]
+mod tests;

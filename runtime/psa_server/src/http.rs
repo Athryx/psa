@@ -1185,7 +1185,9 @@ fn matches_result_filter(message: &api::StreamMessage, results_only: bool) -> bo
         api::StreamMessage::Committed { event, .. } => {
             matches!(event.event.kind, EventType::Result(_))
         }
-        api::StreamMessage::Upsert { .. } | api::StreamMessage::Removed { .. } => false,
+        api::StreamMessage::Upsert { .. }
+        | api::StreamMessage::Delta { .. }
+        | api::StreamMessage::Removed { .. } => false,
         // Snapshot/cursor recovery and runtime control messages retain their normal scope.
         _ => true,
     }
@@ -1204,6 +1206,12 @@ fn matches_scope(
                 return false;
             }
             (pending.session_id, Some(pending.agent_id))
+        }
+        api::StreamMessage::Delta { delta } => {
+            if !include_pending {
+                return false;
+            }
+            (delta.session_id, Some(delta.agent_id))
         }
         api::StreamMessage::Removed {
             session_id,

@@ -28,9 +28,12 @@ const MAX_FINISHED_SESSIONS: usize = 256;
 /// What a finished session reported last; polling it again returns this.
 pub(super) struct FinishedSession {
     pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
     pub error: Option<String>,
     pub elapsed: Duration,
     pub log_path: Option<PathBuf>,
+    /// close_bash killed the process, so its signal is not a failure.
+    pub stopped: bool,
 }
 
 impl FinishedSession {
@@ -43,8 +46,9 @@ impl FinishedSession {
             waited: Duration::ZERO,
             running: false,
             exit_code: self.exit_code,
+            signal: self.signal,
             error: self.error.clone(),
-            stopped: false,
+            stopped: self.stopped,
             already_finished: true,
         }
     }

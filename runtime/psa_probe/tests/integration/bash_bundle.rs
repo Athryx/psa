@@ -122,7 +122,10 @@ async fn bash_bundle_handles_background_stdin_intervals_duplicates_and_close() {
         assert!(running.running);
         let closed = bash.close("close-me".into()).await.unwrap();
         assert!(!closed.running);
-        assert!(bash.close("close-me".into()).await.unwrap().already_finished);
+        let closed_again = bash.close("close-me".into()).await.unwrap();
+        assert!(closed_again.already_finished);
+        // The record remembers close_bash's kill, so its signal is not a failure later.
+        assert!(closed_again.stopped);
         assert!(matches!(bash.close("never-started".into()).await, Err(BashError::UnknownSession(_))));
 
         bundle.cleanup().await.unwrap();

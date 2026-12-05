@@ -1,7 +1,8 @@
 use psa::api::events::{EventType, MessageType, ToolCall, ToolResult};
 use psa::api::{
     Agent, AgentContextState, AgentId, ClientQueryId, ClientQueryRequest, EventEnvelope,
-    EventsPage, PendingEvent, PendingEventId, RequestId, Session, SessionId, StreamMessage,
+    EventsPage, PendingDelta, PendingEvent, PendingEventId, RequestId, Session, SessionId,
+    StreamMessage,
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -639,6 +640,30 @@ impl Transcript {
         self.index_tool_result(payload);
     }
 
+    /// Stale deltas are skipped. A gap leaves the item as it was until its next
+    /// full upsert or commit, and asks the owner to reload.
+    fn apply_pending_delta(&mut self, delta: &PendingDelta) {
+        if !self.matches(delta.session_id, delta.agent_id)
+            || self.retired_pending.contains(&delta.id)
+        {
+            return;
+        }
+        let Some(current) = self.pending.get(&delta.id) else {
+            self.needs_resync = true;
+            return;
+        };
+        if delta.revision <= current.revision {
+            return;
+        }
+
+        let mut pending = PendingEvent::clone(current);
+        if pending.apply_delta(delta).is_err() {
+            self.needs_resync = true;
+            return;
+        }
+        self.insert_pending(pending);
+    }
+
     fn clear_pending(&mut self) {
         let previous: Vec<_> = self
             .pending
@@ -780,6 +805,7 @@ impl Transcript {
                     self.insert_pending(pending);
                 }
             }
+            StreamMessage::Delta { delta } => self.apply_pending_delta(&delta),
             StreamMessage::Committed { event, pending_id } => {
                 if !self.matches(event.session_id, event.agent_id) {
                     return;

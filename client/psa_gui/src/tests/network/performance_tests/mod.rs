@@ -803,3 +803,86 @@ async fn authentication_failures_are_not_retried_and_stale_failures_do_not_publi
     std::future::poll_fn(|cx| dom.in_scope(ScopeId::ROOT, || run.as_mut().poll(cx))).await;
     assert_eq!(server.join().unwrap().len(), 3);
 }
+
+fn streamed(revision: u64, text: &str) -> PendingEvent {
+    PendingEvent {
+        kind: psa::api::events::EventType::Message(psa::api::events::Message::text(
+            psa::api::events::MessageType::Agent,
+            text,
+        )),
+        ..pending(2, revision)
+    }
+}
+
+fn streamed_delta(revision: u64, previous: &str, text: &str) -> StreamMessage {
+    StreamMessage::Delta {
+        delta: PendingDelta::between(&streamed(revision - 1, previous), &streamed(revision, text))
+            .unwrap(),
+    }
+}
+
+#[test]
+fn deltas_compact_within_a_batch_and_apply_to_transcripts() {
+    let (_dom, ui, _renders) = observed_ui();
+    let targets = [target(2)];
+    seed_transcripts(ui, &targets);
+
+    let mut batch = StreamBatch::default();
+    batch.push(StreamMessage::Upsert {
+        pending: streamed(1, "a"),
+    });
+    batch.push(streamed_delta(2, "a", "ab"));
+    assert_eq!(
+        batch.messages.len(),
+        1,
+        "a delta folds into a queued upsert"
+    );
+    assert!(publish_session_batch(
+        ui,
+        0,
+        SessionId(1),
+        &targets,
+        &mut batch
+    ));
+
+    batch.push(streamed_delta(3, "ab", "abc"));
+    batch.push(streamed_delta(4, "abc", "abcd"));
+    assert_eq!(batch.messages.len(), 1, "consecutive deltas merge");
+    assert!(publish_session_batch(
+        ui,
+        0,
+        SessionId(1),
+        &targets,
+        &mut batch
+    ));
+    let state = ui.peek();
+    let transcript = &state.transcripts[&target(2)];
+    let pending = &transcript.pending[&psa::api::PendingEventId::from("pending")];
+    assert_eq!(pending.revision, 4);
+    let psa::api::events::EventType::Message(message) = &pending.kind else {
+        panic!("expected message");
+    };
+    assert!(
+        matches!(&message.content[..], [llm_api::api::ContentBlock::Text(block)] if block.text == "abcd")
+    );
+    assert!(!transcript.needs_resync);
+}
+
+#[test]
+fn delta_gaps_ask_for_a_resync() {
+    let (_dom, mut ui, _renders) = observed_ui();
+    let targets = [target(2)];
+    seed_transcripts(ui, &targets);
+    ui.write()
+        .transcripts
+        .get_mut(&target(2))
+        .unwrap()
+        .apply(StreamMessage::Upsert {
+            pending: streamed(1, "a"),
+        });
+
+    let mut batch = StreamBatch::default();
+    batch.push(streamed_delta(3, "ab", "abc"));
+    publish_session_batch(ui, 0, SessionId(1), &targets, &mut batch);
+    assert!(needs_resync(&ui.peek(), &targets));
+}

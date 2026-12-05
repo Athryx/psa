@@ -339,13 +339,18 @@ pub enum Operation {
         path: PathBuf,
     },
     /// Write stream 0 to a file, creating it if absent; finish input with stream EOF.
+    ///
+    /// Without `append`, the data goes to a temporary file that replaces a
+    /// regular (or absent) target only once complete, so a failed transfer
+    /// leaves the original contents in place.
     WriteFile {
         /// Absolute UTF-8 destination path on the probe.
         path: PathBuf,
         /// Append when true; otherwise truncate existing contents.
         append: bool,
     },
-    /// Return immediate directory entries sorted by name.
+    /// Return immediate directory entries sorted by name, in one or more
+    /// [`Event::Entries`] batches followed by completion.
     ListDir {
         /// Absolute UTF-8 directory path on the probe.
         path: PathBuf,
@@ -485,9 +490,9 @@ pub enum Event {
         /// Sandbox containers managed by the probe.
         containers: Vec<ContainerStatus>,
     },
-    /// Result of a directory listing.
+    /// One batch of a directory listing; concatenate batches in order.
     Entries {
-        /// Immediate directory children sorted by name.
+        /// Immediate directory children sorted by name, continuing the previous batch.
         entries: Vec<DirectoryEntry>,
     },
     /// No more data will be sent on the specified stream.

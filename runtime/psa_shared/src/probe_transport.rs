@@ -345,8 +345,10 @@ where
     };
 
     tokio::spawn(async move {
-        if let Err(error) = actor.run(reader, outgoing, stopping).await {
-            tracing::debug!(%error, "probe connection stopped");
+        let side = if accept_requests { "probe" } else { "server" };
+        match actor.run(reader, outgoing, stopping).await {
+            Ok(()) => tracing::debug!(side = %side, "probe connection closed"),
+            Err(error) => tracing::warn!(side = %side, %error, "probe connection failed"),
         }
 
         actor.received.close();
@@ -398,6 +400,7 @@ impl ConnectionActor {
     ) -> Result<(), ProbeError>
     where
         S: Stream<Item = Result<Frame, E>> + Unpin,
+        E: std::fmt::Display,
     {
         let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
         let mut last_seen = tokio::time::Instant::now();
@@ -407,10 +410,13 @@ impl ConnectionActor {
                 biased;
                 _ = stopping.changed() => return Ok(()),
                 _ = heartbeat.tick() => ConnectionInput::Heartbeat,
-                incoming = reader.next() => {
-                    let Some(Ok(frame)) = incoming else { return Ok(()); };
-                    ConnectionInput::Frame(frame)
-                }
+                incoming = reader.next() => match incoming {
+                    Some(Ok(frame)) => ConnectionInput::Frame(frame),
+                    Some(Err(error)) => {
+                        return Err(ProbeError::Protocol(format!("socket read failed: {error}")));
+                    }
+                    None => return Err(ProbeError::Protocol("socket ended without close".into())),
+                },
                 message = self.received.recv() => {
                     let Some(message) = message else { return Ok(()); };
                     ConnectionInput::Command(message)
@@ -420,7 +426,7 @@ impl ConnectionActor {
             let frame = match input {
                 ConnectionInput::Heartbeat => {
                     if last_seen.elapsed() >= Duration::from_secs(30) {
-                        return Ok(());
+                        return Err(ProbeError::Protocol("heartbeat expired".into()));
                     }
                     Some(Frame::Ping(Vec::new()))
                 }
@@ -441,7 +447,7 @@ impl ConnectionActor {
                 // Bounded enqueue time also detects an unresponsive writer.
                 tokio::time::timeout(Duration::from_secs(1), outgoing.send(frame))
                     .await
-                    .map_err(|_| ProbeError::Overloaded)?
+                    .map_err(|_| ProbeError::Protocol("socket writer stalled for 1s".into()))?
                     .map_err(|_| ProbeError::Disconnected)?;
             }
         }
@@ -484,12 +490,25 @@ impl ConnectionActor {
     fn route_frame(&mut self, frame: Frame) -> Result<(), ProbeError> {
         let control = match frame {
             Frame::Text(text) if text.len() <= 1024 * 1024 => {
-                serde_json::from_str::<Control>(&text).map_err(|_| invalid_frame())?
+                serde_json::from_str::<Control>(&text)
+                    .map_err(|error| invalid_frame(&format!("undecodable control: {error}")))?
             }
             Frame::Binary(bytes) if bytes.len() >= 9 && bytes.len() <= CHUNK_SIZE + 9 => {
                 return self.route_data(bytes);
             }
-            _ => return Err(invalid_frame()),
+            Frame::Text(text) => {
+                return Err(invalid_frame(&format!(
+                    "text frame of {} bytes",
+                    text.len()
+                )));
+            }
+            Frame::Binary(bytes) => {
+                return Err(invalid_frame(&format!(
+                    "binary frame of {} bytes",
+                    bytes.len()
+                )));
+            }
+            _ => return Err(invalid_frame("unexpected frame type")),
         };
 
         match control {
@@ -499,14 +518,14 @@ impl ConnectionActor {
                     || self.entries.contains_key(&id)
                     || self.entries.len() >= MAX_OPERATIONS
                 {
-                    return Err(invalid_frame());
+                    return Err(invalid_frame(&format!("unacceptable request {id}")));
                 }
 
                 let (entry, call) = create_call(id, &self.mailbox);
                 self.entries.insert(id, entry);
                 self.requests
                     .try_send((operation, call))
-                    .map_err(|_| invalid_frame())?;
+                    .map_err(|_| invalid_frame("request queue full"))?;
             }
             Control::Credit { id, stream } => {
                 let Some(entry) = self.entries.get(&id) else {
@@ -515,9 +534,11 @@ impl ConnectionActor {
                 let credit = entry
                     .credits
                     .get(stream as usize)
-                    .ok_or_else(invalid_frame)?;
+                    .ok_or_else(|| invalid_frame(&format!("credit for stream {stream}")))?;
                 if credit.available_permits() != 0 {
-                    return Err(invalid_frame());
+                    return Err(invalid_frame(&format!(
+                        "duplicate credit for call {id} stream {stream}"
+                    )));
                 }
                 credit.add_permits(1);
             }
@@ -536,7 +557,8 @@ impl ConnectionActor {
                     )
                 };
                 if !allowed {
-                    return Err(invalid_frame());
+                    let event = format!("{event:?}").chars().take(200).collect::<String>();
+                    return Err(invalid_frame(&format!("event {event} for call {id}")));
                 }
 
                 let terminal = matches!(event, Event::Complete { .. } | Event::Error { .. });
@@ -563,7 +585,9 @@ impl ConnectionActor {
             || (self.accept_requests && stream != 0)
             || (!self.accept_requests && stream == 0)
         {
-            return Err(invalid_frame());
+            return Err(invalid_frame(&format!(
+                "data on stream {stream} for call {id}"
+            )));
         }
 
         if let Some(entry) = self.entries.get(&id) {
@@ -589,14 +613,14 @@ impl Entry {
         // on the way; frames the peer sent before seeing it are discarded. Only
         // a peer that exceeds its credit violates the protocol.
         if overrun {
-            return Err(invalid_frame());
+            return Err(invalid_frame("event queue overrun"));
         }
         Ok(())
     }
 }
 
-fn invalid_frame() -> ProbeError {
-    ProbeError::Protocol("invalid frame or operation state".into())
+fn invalid_frame(detail: &str) -> ProbeError {
+    ProbeError::Protocol(format!("invalid frame or operation state: {detail}"))
 }
 
 #[cfg(test)]

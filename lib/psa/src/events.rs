@@ -11,6 +11,7 @@ use crate::{
     },
 };
 use futures_util::{Stream, StreamExt, stream};
+use std::collections::HashMap;
 use std::pin::Pin;
 
 /// Page size for range reads.
@@ -289,6 +290,7 @@ impl Scope {
             through,
             stream: None,
             done: false,
+            pending: HashMap::new(),
         };
         feed.connect().await?;
         Ok(Box::pin(stream::unfold(feed, |mut feed| async move {
@@ -387,6 +389,8 @@ struct Feed {
     through: Option<u64>,
     stream: Option<api::EventStream>,
     done: bool,
+    /// Latest provisional items, so streamed deltas can be expanded to full events.
+    pending: HashMap<PendingEventId, PendingEvent>,
 }
 
 impl Feed {
@@ -442,7 +446,10 @@ impl Feed {
 
     fn apply_message(&mut self, message: StreamMessage) -> Option<EventUpdate> {
         let update = match message {
-            StreamMessage::Committed { event, .. } => {
+            StreamMessage::Committed { event, pending_id } => {
+                if let Some(id) = pending_id {
+                    self.pending.remove(&id);
+                }
                 self.after = self.after.max(self.scope.cursor_of(&event));
                 EventUpdate::Committed(event)
             }
@@ -452,14 +459,23 @@ impl Feed {
                 queries,
             } => {
                 self.after = self.after.max(cursor);
+                self.pending = pending
+                    .iter()
+                    .map(|item| (item.id.clone(), item.clone()))
+                    .collect();
                 EventUpdate::Live { pending, queries }
             }
             StreamMessage::ResyncRequired => {
                 self.stream = None;
                 return None;
             }
-            StreamMessage::Upsert { pending } => EventUpdate::Pending(pending),
+            StreamMessage::Upsert { pending } => {
+                self.pending.insert(pending.id.clone(), pending.clone());
+                EventUpdate::Pending(pending)
+            }
+            StreamMessage::Delta { delta } => return self.apply_delta(&delta),
             StreamMessage::Removed { agent_id, id, .. } => {
+                self.pending.remove(&id);
                 EventUpdate::PendingRemoved { agent_id, id }
             }
             StreamMessage::ClientQueryRequested { query } => EventUpdate::QueryRequested(query),
@@ -480,6 +496,23 @@ impl Feed {
             },
         };
         Some(update)
+    }
+
+    /// Expands a delta against the local copy. Stale deltas are skipped; a gap
+    /// reconnects, and the new stream's snapshot replaces every provisional item.
+    fn apply_delta(&mut self, delta: &api::PendingDelta) -> Option<EventUpdate> {
+        let Some(pending) = self.pending.get_mut(&delta.id) else {
+            self.stream = None;
+            return None;
+        };
+        if delta.revision <= pending.revision {
+            return None;
+        }
+        if pending.apply_delta(delta).is_err() {
+            self.stream = None;
+            return None;
+        }
+        Some(EventUpdate::Pending(pending.clone()))
     }
 }
 
