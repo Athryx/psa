@@ -22,6 +22,12 @@ Authenticated `GET /config` returns `{"default_agent_name":"root"}` (or the
 server-configured name). `Client::get_config()` fetches this suggestion; it does
 not guarantee a matching agent configuration exists.
 
+`POST /config/reload` (`Client::reload_config()`) re-reads the server's
+`config.toml` and `auth.toml` and returns a `ReloadedConfig`. Its
+`restart_required` lists changed settings that only apply after a restart, such
+as `server.listen`. An invalid file is rejected with `invalid_input` and changes
+nothing.
+
 ## Session and Agent
 
 /sessions/{id}
@@ -572,8 +578,8 @@ to set or replace a credential; `credential: null` removes it. Both fields are
 required. The response is a `ProviderInfo`, never the credential. The typed client
 method is `set_provider_credential(&SetProviderCredential)`. Changes are applied
 to future inference and catalog status immediately; in-flight inference keeps its
-existing provider. External file edits are not automatically reloaded; restart or
-another successful credential update loads them. Credentials are not
+existing provider. External file edits are not automatically reloaded; `POST /config/reload`,
+a restart, or another successful credential update loads them. Credentials are not
 validated against the provider. A hand-entered credential is never refreshed. The existing
 client key is full-trust: any client with it can change provider credentials and
 incur spending. Protect traffic with a trusted encrypted tunnel.

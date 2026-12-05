@@ -164,6 +164,12 @@ impl Client {
         self.get(routes::CONFIG, &()).await
     }
 
+    /// Reload the server's `config.toml` and `auth.toml`, including provider
+    /// credentials and secrets. Settings that need a restart are listed.
+    pub async fn reload_config(&self) -> Result<crate::api::ReloadedConfig, ClientError> {
+        self.send(Method::POST, routes::CONFIG_RELOAD, &()).await
+    }
+
     /// List supported providers and whether each has configured credentials.
     /// This does not validate credentials or model access.
     pub async fn list_providers(&self) -> Result<Vec<crate::api::ProviderInfo>, ClientError> {

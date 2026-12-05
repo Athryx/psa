@@ -139,6 +139,11 @@ impl SecretStore {
         Ok(self.info(spec))
     }
 
+    /// Replace the saved values with ones re-read from the auth file.
+    pub(crate) fn replace_saved(&self, saved: BTreeMap<String, String>) {
+        *self.saved.write().expect("secret store lock poisoned") = saved;
+    }
+
     fn read_saved(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<String, String>> {
         self.saved.read().expect("secret store lock poisoned")
     }

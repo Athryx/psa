@@ -42,7 +42,7 @@ impl Bundle for StartupBundle {
         installer: &mut Installer,
     ) -> Result<(), InstallError> {
         // Startup and tool definitions skip forks, which inherit them; the optional
-        // context reflects a fork's own working directory.
+        // context is added again only for a fork into another working directory.
         installer.add_hook(
             HookStage::AgentCreate,
             DefaultStartupHook::new(self.base_prompt),

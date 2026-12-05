@@ -74,7 +74,18 @@ never modified.
 `default_agent_name` is a client suggestion, not an agent registration or creation policy.
 It defaults to `"default"` when omitted, including in existing files. Authenticated
 `GET /config` returns this client-safe option; use `Client::get_config()` from
-`psa`. Changes take effect after restarting the server.
+`psa`. Changes take effect after `POST /config/reload` or a restart.
+
+`POST /config/reload` (`Client::reload_config()`, `/refresh config` in the
+clients) re-reads `config.toml` and `auth.toml` without a restart. It applies
+`default_agent_name`, `[session_defaults]`, `[agent_defaults]`,
+`[sandboxes] default_image`, `[decisions] max_concurrent_calls`, provider
+credentials, and `[secrets]`. Both files are validated before anything changes,
+so an invalid file leaves the running settings as they were. `host`,
+`server.listen`, `server.autostart_local_probe`, and `database.path` still need a
+restart; changed ones are listed in the response's `restart_required`. Client and
+probe keys are read only at startup. New limits and defaults apply to sessions and
+registrations from then on, not to existing ones.
 
 `[session_defaults]` provides the model for new sessions that omit `model_config`
 or send null. Models are written as provider/API-name slugs, such as
@@ -83,12 +94,12 @@ absent, the built-in default is OpenAI Codex `gpt-5` with `Medium` effort. If th
 section is present, both `model` and `effort` are required. Explicit API model
 configurations override it. The concrete chosen configuration is persisted and
 returned in session responses; reloads, updates, and forks do not reapply defaults.
-Changing creation defaults requires a server restart.
+Changing creation defaults takes effect after `POST /config/reload` or a restart.
 
 Omitted `bundles` inherit the whole default list; explicit lists replace
 it, and `[]` disables it. No `[agent_defaults]` means the fallback is empty. Defaults apply during API
-registration/file refresh, not additively or to existing snapshots. Restart to
-load changed server defaults; API callers must resubmit omission-aware input to
+registration/file refresh, not additively or to existing snapshots. Reload the
+config or restart to load changed server defaults; API callers must resubmit omission-aware input to
 adopt them. Library servers can use
 `ConfigRegistry::new(data_dir).with_agent_defaults(defaults)` with
 `server::serve_with_configuration(listener, database, providers, probes,
@@ -145,7 +156,7 @@ queued or future inference can fail if its provider is removed before it starts.
 This endpoint grants every client key holder control over provider credentials and
 potential spending: client keys are full-trust administrator credentials. Use a
 trusted encrypted tunnel for remote access. External edits to `auth.toml` are not
-automatically reloaded; restart or a subsequent successful credential update loads them. Login and token refresh are not implemented.
+automatically reloaded; `POST /config/reload`, a restart, or a subsequent successful credential update loads them. Login and token refresh are not implemented.
 Codex takes a ChatGPT Codex access token, not an OpenAI platform API key; configured
 status does not verify that credentials work.
 

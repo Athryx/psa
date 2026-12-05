@@ -644,28 +644,51 @@ pub async fn refresh_metadata(mut ui: Signal<Ui>) {
 }
 
 /// Asks the server to refetch every provider catalog, then reloads the models.
-pub async fn resync_models(mut ui: Signal<Ui>) {
-    let generation = ui.read().generation;
-    let Ok(api) = client(ui) else {
-        return;
+pub async fn resync_models(mut ui: Signal<Ui>) -> CommandEnd {
+    let generation = ui.peek().generation;
+    let result = async {
+        let api = client(ui)?;
+        api.resync_models(&ResyncModels::default()).await?;
+        api.list_models(&ListModels::default()).await
+    }
+    .await;
+    if ui.peek().generation != generation {
+        return None;
+    }
+    match result {
+        Ok(models) => {
+            apply_models(ui, models);
+            Some(Ok(()))
+        }
+        Err(error) => {
+            let message = format!("Unable to resync model catalog: {error}");
+            ui.write().error = Some(message.clone());
+            Some(Err(message))
+        }
+    }
+}
+
+/// `/refresh config`: reloads the server's `config.toml` and `auth.toml`.
+pub async fn reload_config(mut ui: Signal<Ui>) -> CommandEnd {
+    let generation = ui.peek().generation;
+    let result = match client(ui) {
+        Ok(api) => api.reload_config().await,
+        Err(error) => Err(error),
     };
-
-    if let Err(error) = api.resync_models(&ResyncModels::default()).await {
-        if ui.read().generation == generation {
-            ui.write().error = Some(format!("Unable to resync model catalog: {error}"));
-        }
-        return;
+    if ui.peek().generation != generation {
+        return None;
     }
-    if ui.read().generation != generation {
-        return;
-    }
-
-    match api.list_models(&ListModels::default()).await {
-        Ok(models) if ui.read().generation == generation => apply_models(ui, models),
-        Err(_) if ui.read().generation == generation => {
-            ui.write().error = Some("Unable to refresh model catalog".into())
+    let mut state = ui.write();
+    match result {
+        Ok(reloaded) => {
+            state.notice = Some(describe_reloaded_config(&reloaded));
+            Some(Ok(()))
         }
-        _ => {}
+        Err(error) => {
+            let message = format!("Unable to reload the server config: {error}");
+            state.error = Some(message.clone());
+            Some(Err(message))
+        }
     }
 }
 
@@ -1618,8 +1641,8 @@ pub async fn open_session_by_id(mut ui: Signal<Ui>, id: SessionId) {
     open_session(ui, id, true).await;
 }
 
-/// `/refresh` outside a new session: rescans the global and the session's
-/// `.agents` agent and skill configuration. The server's `config.toml` still requires a restart.
+/// `/refresh agents` outside a new session: rescans the global and the
+/// session's `.agents` agent and skill configuration.
 pub async fn refresh_configs(mut ui: Signal<Ui>, session_id: SessionId) -> CommandEnd {
     let generation = ui.peek().generation;
     let result = match client(ui) {

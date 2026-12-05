@@ -14,7 +14,10 @@ use std::{
     collections::HashMap,
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 use time::OffsetDateTime;
@@ -27,8 +30,9 @@ const FINISHED_LOGIN_RETENTION: Duration = Duration::from_secs(10 * 60);
 #[derive(Clone, Default)]
 pub struct ProviderRegistry {
     snapshot: Arc<RwLock<Snapshot>>,
-    /// Per-session concurrency cap; `None` uses the built-in default.
-    max_concurrent_decisions: Option<NonZeroUsize>,
+    /// Per-session concurrency cap; 0 uses the built-in default. Shared by
+    /// clones so a reloaded limit reaches every holder.
+    max_concurrent_decisions: Arc<AtomicUsize>,
     auth_path: Option<PathBuf>,
     catalog: Option<Box<crate::catalog::ModelCatalog>>,
     catalog_source: Option<crate::catalog::CatalogSource>,
@@ -76,14 +80,20 @@ impl ProviderRegistry {
         self
     }
 
-    pub fn with_max_concurrent_decisions(mut self, limit: NonZeroUsize) -> Self {
-        self.max_concurrent_decisions = Some(limit);
+    pub fn with_max_concurrent_decisions(self, limit: NonZeroUsize) -> Self {
+        self.set_max_concurrent_decisions(limit);
         self
+    }
+
+    /// Change the cap for sessions started from now on.
+    pub fn set_max_concurrent_decisions(&self, limit: NonZeroUsize) {
+        self.max_concurrent_decisions
+            .store(limit.get(), Ordering::Relaxed);
     }
 
     /// Decision calls a session may run at once; further calls queue.
     pub fn max_concurrent_decisions(&self) -> NonZeroUsize {
-        self.max_concurrent_decisions
+        NonZeroUsize::new(self.max_concurrent_decisions.load(Ordering::Relaxed))
             .unwrap_or(DEFAULT_MAX_CONCURRENT_DECISIONS)
     }
 
@@ -215,6 +225,24 @@ impl ProviderRegistry {
     /// The bundles' secrets, saved in the same auth file as provider credentials.
     pub fn secrets(&self) -> crate::secrets::SecretStore {
         self.secrets.clone()
+    }
+
+    /// Re-read provider credentials and secrets from the auth file after it
+    /// was edited by hand. Nothing changes when the file is invalid.
+    pub async fn reload_auth(&self) -> Result<(), AuthError> {
+        let path = self.auth_path.as_ref().ok_or(AuthError::Unavailable)?;
+        let _write = self.writes.lock().await;
+        let _lock = psa_shared::local_config::lock(path).await?;
+        let text = auth::read_optional(path).await?;
+        let snapshot = parse_snapshot(&text)?;
+        let secrets = auth::parse_secrets(&text)?;
+
+        *self
+            .snapshot
+            .write()
+            .expect("provider registry lock poisoned") = snapshot;
+        self.secrets.replace_saved(secrets);
+        Ok(())
     }
 
     /// Persist and publish a complete validated snapshot while holding the shared file lock.

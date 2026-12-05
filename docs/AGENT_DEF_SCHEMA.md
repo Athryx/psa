@@ -264,7 +264,8 @@ bundle list explicit, even when empty; resubmitting a returned config
 therefore does not unexpectedly inherit defaults.
 
 Defaults resolve at API registration or file refresh, not at agent execution.
-Changing `config.toml` requires a server restart; there is no live config watch.
+Changing `config.toml` takes effect after `POST /config/reload` (`/refresh config`)
+or a restart; there is no live config watch.
 API callers must resubmit omission-aware input to adopt changed defaults, while
 file refresh resolves omitted fields again. Existing snapshots never change.
 

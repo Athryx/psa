@@ -1394,10 +1394,7 @@ impl Supervisor {
                 .await;
         }
 
-        recover_agent(&self.db, &self.publication, agent).await?;
-        let mut state =
-            AgentManagerState::load_persisted(self.db.clone(), self.publication.clone(), agent)
-                .await?;
+        let mut state = recover_agent(&self.db, &self.publication, agent).await?;
         state
             .persist_events(&[NewEvent::new(EventType::Log(Log {
                 error: true,

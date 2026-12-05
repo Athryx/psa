@@ -7,7 +7,7 @@ use psa::api::{
 };
 use psa_shared::probe_transport::{Call, Connection, ProbeError};
 use std::collections::HashMap;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 #[cfg(any(test, feature = "testing"))]
 #[path = "tests/probes/fake_probe.rs"]
@@ -55,16 +55,20 @@ enum RegistryMessage {
 pub struct ProbeRegistry {
     client: RegistryClient,
     key: std::sync::Arc<str>,
+    /// Changes whenever any probe connection becomes active.
+    activations: watch::Receiver<()>,
 }
 
 impl ProbeRegistry {
     pub fn start(key: String) -> Self {
         let (handle, mailbox) = actors::channel(64);
-        tokio::spawn(run_registry(mailbox));
+        let (activated, activations) = watch::channel(());
+        tokio::spawn(run_registry(mailbox, activated));
 
         Self {
             client: RegistryClient::new(handle),
             key: key.into(),
+            activations,
         }
     }
 
@@ -80,6 +84,23 @@ impl ProbeRegistry {
             .map_err(|_| ProbeError::Disconnected)?
             .ok_or(ProbeError::Disconnected)?;
         Ok(ProbeHandle { connection })
+    }
+
+    /// Wait until the probe has a live connection and return its handle.
+    /// Fails only when the registry has stopped.
+    pub async fn wait_for_handle(&self, id: ProbeId) -> Result<ProbeHandle, ProbeError> {
+        let mut activations = self.activations.clone();
+        loop {
+            // Mark seen before checking, so an activation after the check wakes us.
+            activations.borrow_and_update();
+            if let Ok(handle) = self.handle(id).await {
+                return Ok(handle);
+            }
+            activations
+                .changed()
+                .await
+                .map_err(|_| ProbeError::Disconnected)?;
+        }
     }
 
     pub async fn disconnect(&self, id: ProbeId) -> Result<(), ProbeError> {
@@ -123,7 +144,7 @@ impl ProbeRegistry {
     }
 }
 
-async fn run_registry(mut mailbox: Mailbox<RegistryMessage>) {
+async fn run_registry(mut mailbox: Mailbox<RegistryMessage>, activated: watch::Sender<()>) {
     let mut connections = HashMap::<ProbeId, (u64, Option<Connection>)>::new();
     let mut stopping = false;
 
@@ -148,6 +169,7 @@ async fn run_registry(mut mailbox: Mailbox<RegistryMessage>) {
                 let accepted = match entry {
                     Some((_, active)) => {
                         *active = Some(connection);
+                        activated.send_replace(());
                         true
                     }
                     None => {

@@ -1,4 +1,4 @@
-use super::{Hook, HookError};
+use super::{Hook, HookError, is_fork_in_source_directory};
 use crate::prompts::skills::{SkillDescription, format_skills};
 use psa::api::{
     events::{EventType, Log, Message},
@@ -31,6 +31,11 @@ impl Hook for SkillsHook {
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
     ) -> Result<(), HookError> {
+        // A fork in its source's directory inherited this context.
+        if is_fork_in_source_directory(context).await? {
+            return Ok(());
+        }
+
         let paths = context.definition().skills.clone();
         let mut catalogue = SkillCatalogue::default();
         for configured in paths {

@@ -2,16 +2,16 @@
 //! which owns all state, through [`AppEvent`]s.
 use super::{app::AppEvent, draft::DraftSubmission};
 use client_shared::{
-    CommandId, ReconnectBackoff, SandboxAction, build_command_record, can_retry_connection,
-    select_session_agent,
+    CommandId, ReconnectBackoff, RefreshAction, SandboxAction, build_command_record,
+    can_retry_connection, describe_reloaded_config, select_session_agent,
 };
 use futures_util::StreamExt;
 use llm_api::providers::Model;
 use psa::api::{
     AgentCommand, AgentId, AgentRequest, ClientAnswer, ClientError, ClientQueryId,
     ClientQueryResponse, CommandDelivery, CommandOutcome, CreateAgent, EventSpan, EventsQuery,
-    ForkPoint, ForkSession, ListModels, MessageDelivery, PinModel, ProbeId, SessionId,
-    SessionsQuery, StreamMessage, UpdateSession,
+    ForkPoint, ForkSession, ListModels, MessageDelivery, PinModel, ProbeId, ResyncModels,
+    SessionId, SessionsQuery, StreamMessage, UpdateSession,
     events::{Message, MessageType},
 };
 use std::{future::Future, path::PathBuf};
@@ -272,31 +272,32 @@ impl Network {
         });
     }
 
-    pub fn refresh_configs(&self, session_id: SessionId, agent_id: AgentId) {
+    /// `/refresh`: reload what `action` names, then record the command in
+    /// `target`'s transcript. A new session's draft has no agent to record in.
+    pub fn refresh(&self, action: RefreshAction, target: Option<(SessionId, AgentId)>) {
         self.spawn(
             "Unable to record /refresh",
             move |client, events| async move {
-                let result = match client.refresh_configs(&[session_id]).await {
-                    Ok(()) => client.list_agent_configs().await,
-                    Err(error) => Err(error),
-                };
-                let ended = match result {
-                    Ok(configs) => {
-                        let message = format!("Reloaded {} agent configurations.", configs.len());
+                let session = target.map(|(session_id, _)| session_id);
+                let ended = match run_refresh(&client, &events, action, session).await {
+                    Ok(message) => {
                         let _ = events.send(AppEvent::Notice(message));
                         Ok(())
                     }
                     Err(error) => {
-                        let message = format!("Unable to refresh configurations: {error}");
+                        let message = format!("Unable to refresh {}: {error}", action.as_str());
                         let _ = events.send(AppEvent::Error(message.clone()));
                         Err(message)
                     }
+                };
+                let Some((session_id, agent_id)) = target else {
+                    return Ok(());
                 };
                 record_command(
                     &client,
                     session_id,
                     agent_id,
-                    (CommandId::Refresh, String::new()),
+                    (CommandId::Refresh, action.as_str().into()),
                     ended,
                 )
                 .await
@@ -631,6 +632,33 @@ fn report_result<T>(
 
 /// Record a finished slash command in the agent's transcript, if the client
 /// saves that command.
+/// Reload what `action` names and describe the result.
+async fn run_refresh(
+    client: &psa::api::Client,
+    events: &UnboundedSender<AppEvent>,
+    action: RefreshAction,
+    session: Option<SessionId>,
+) -> Result<String, ClientError> {
+    match action {
+        RefreshAction::Config => {
+            let reloaded = client.reload_config().await?;
+            Ok(describe_reloaded_config(&reloaded))
+        }
+        RefreshAction::Agents => {
+            client.refresh_configs(session.as_slice()).await?;
+            let configs = client.list_agent_configs().await?;
+            Ok(format!("Reloaded {} agent configurations.", configs.len()))
+        }
+        RefreshAction::Models => {
+            client.resync_models(&ResyncModels::default()).await?;
+            let models = client.list_models(&ListModels::default()).await?;
+            let message = format!("Refreshed the model catalog: {} models.", models.len());
+            let _ = events.send(AppEvent::Models(models));
+            Ok(message)
+        }
+    }
+}
+
 async fn record_command(
     client: &psa::api::Client,
     session_id: SessionId,

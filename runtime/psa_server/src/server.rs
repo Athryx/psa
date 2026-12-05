@@ -133,6 +133,10 @@ pub async fn start_with_shutdown(
             default_agent_name: config.default_agent_name,
             default_sandbox_image: config.default_sandbox_image,
         },
+        Some(crate::config_reload::ConfigFiles {
+            config_path: config.config_path,
+            restart_settings: config.restart_settings,
+        }),
         keys.client_key,
         shutdown,
     )
@@ -242,6 +246,7 @@ pub async fn serve_with_configuration(
             default_agent_name: "root".into(),
             default_sandbox_image: None,
         },
+        None,
         client_key,
         shutdown,
     )
@@ -257,6 +262,7 @@ async fn serve_with_client_config(
     configuration: crate::config_registry::ConfigRegistry,
     default_model_config: ModelConfig,
     client_config: psa::api::ClientConfig,
+    config_files: Option<crate::config_reload::ConfigFiles>,
     client_key: String,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServerError> {
@@ -272,15 +278,23 @@ async fn serve_with_client_config(
     let runtime = Runtime::start_with_configuration(
         database.clone(),
         publication.clone(),
-        providers,
+        providers.clone(),
         probes.clone(),
         Arc::new(psa_components::bundles::BuiltinComponents::new(
             secrets.clone(),
         )),
-        Some(Arc::new(configuration)),
+        Some(Arc::new(configuration.clone())),
         default_model_config,
     )
     .await?;
+    let client_config = crate::config_reload::SharedClientConfig::from(client_config);
+    let config_reloader = config_files.map(|files| crate::config_reload::ConfigReloader {
+        files,
+        providers,
+        configuration,
+        runtime: runtime.handle.clone(),
+        client_config: client_config.clone(),
+    });
     let accepting = Arc::new(AtomicBool::new(true));
     let app = crate::http::router(crate::http::AppState {
         database: database.clone(),
@@ -289,6 +303,7 @@ async fn serve_with_client_config(
         accepting: accepting.clone(),
         client_key: client_key.into(),
         client_config,
+        config_reloader,
         probes: probes.clone(),
         secrets,
     });

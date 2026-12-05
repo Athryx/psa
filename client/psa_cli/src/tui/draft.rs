@@ -6,8 +6,8 @@ use super::{
     composer::Composer,
 };
 use client_shared::{
-    CommandId, DraftRoot, build_effort_config, describe_config_group, draft_model_label,
-    name_from_message,
+    CommandId, DraftRoot, RefreshAction, build_effort_config, describe_config_group,
+    draft_model_label, name_from_message,
 };
 use llm_api::providers::{Effort, ModelConfig};
 use psa::api::{
@@ -154,7 +154,9 @@ impl App {
         }
         match id {
             CommandId::Rename => self.rename_draft(arguments.to_owned()),
-            CommandId::Refresh => {
+            CommandId::Refresh
+                if RefreshAction::parse(arguments) == Some(RefreshAction::Agents) =>
+            {
                 self.load_draft_configs();
                 self.set_notice("Reloading agent configurations…");
             }

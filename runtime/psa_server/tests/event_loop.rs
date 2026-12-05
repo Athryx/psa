@@ -89,6 +89,8 @@ enum Script {
     TokenLimit,
     Calls(&'static [(&'static str, &'static str, &'static str)]),
     Wait,
+    /// Respond with HTTP `status` and an immediate `Retry-After`.
+    Status(u16),
 }
 
 #[derive(Clone)]
@@ -106,6 +108,10 @@ async fn inference(State(mut fake): State<Fake>, Json(body): Json<Value>) -> Res
         .pop_front()
         .unwrap_or(Script::Text);
     fake.requests.send(body).unwrap();
+    if let Script::Status(status) = script {
+        let status = axum::http::StatusCode::from_u16(status).unwrap();
+        return (status, [(header::RETRY_AFTER, "0")], "scripted failure").into_response();
+    }
     let mut delta = match script {
         Script::Tools | Script::TextTools => json!({"role":"assistant", "tool_calls":[
             {"index":0,"id":"call-ok","type":"function","function":{"name":"read","arguments":"{\"path\":\"/work/notes.txt\"}"}},
@@ -325,6 +331,31 @@ impl Harness {
 
     async fn disconnect_probe(&mut self) {
         self.probe.take().unwrap().disconnect(&self.probes).await;
+    }
+
+    async fn connect_probe(&mut self) {
+        let files = fake_probe::FakeFiles::default().file("/work/notes.txt", "notes");
+        self.probe = Some(fake_probe::connect_with_files(self.address, &self.probes, files).await);
+    }
+
+    /// Wait until the agent has persisted a log containing `text`.
+    async fn wait_for_log(&self, agent: wire::AgentId, text: &str) {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let mut cursor = self.db.read().await.unwrap();
+                let events = cursor.load_all_events(agent).await.unwrap();
+                cursor.close().await.unwrap();
+                let found = events.iter().any(
+                    |event| matches!(&event.kind, EventType::Log(log) if log.message.contains(text)),
+                );
+                if found {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no log containing {text:?}"));
     }
 
     async fn close(self) {
@@ -970,7 +1001,7 @@ async fn missing_explicit_dependencies_warn_and_resolve_again_when_registered() 
 
 #[tokio::test]
 async fn startup_bundle_orders_offline_context_hooks() {
-    let harness = Harness::start_with_probe(vec![], false).await;
+    let mut harness = Harness::start_with_probe(vec![], false).await;
     let session = harness
         .client
         .create_session(&wire::CreateSession {
@@ -1114,13 +1145,20 @@ async fn startup_bundle_orders_offline_context_hooks() {
 }
 
 #[tokio::test]
-async fn offline_probe_interrupts_before_calling_the_provider() {
+async fn offline_probe_waits_for_reconnect_until_interrupted() {
     let mut harness = Harness::start_with_probe(vec![], false).await;
     let (session, agent) = harness.create_agent().await;
 
     harness
         .client
         .submit_request(session.id, agent.id, &message(MessageDelivery::Queue))
+        .await
+        .unwrap();
+    harness.wait_for_log(agent.id, "waiting up to").await;
+    assert!(harness.client.get_session(session.id).await.unwrap().busy);
+    harness
+        .client
+        .interrupt(session.id, agent.id)
         .await
         .unwrap();
     harness.wait_stopped(session.id).await;
@@ -1137,11 +1175,11 @@ async fn offline_probe_interrupts_before_calling_the_provider() {
 
     let mut cursor = harness.db.read().await.unwrap();
     let events = cursor.load_all_events(agent.id).await.unwrap();
-    assert!(events.iter().any(|event| matches!(
-        &event.kind,
-        EventType::StatusChange(change)
-            if change.new_status == AgentState::Interrupted && change.reason.is_some()
-    )));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(&event.kind, EventType::StatusChange(change) if change.new_status == AgentState::Interrupted))
+    );
     assert!(
         !events
             .iter()
@@ -1152,8 +1190,8 @@ async fn offline_probe_interrupts_before_calling_the_provider() {
 }
 
 #[tokio::test]
-async fn disconnected_probe_interrupts_the_next_request_before_provider_call() {
-    let mut harness = Harness::start(vec![Script::Text]).await;
+async fn disconnected_probe_resumes_the_request_after_reconnecting() {
+    let mut harness = Harness::start(vec![Script::Text, Script::Text]).await;
     let (session, agent) = harness.create_agent().await;
 
     harness
@@ -1179,15 +1217,18 @@ async fn disconnected_probe_interrupts_the_next_request_before_provider_call() {
         .submit_request(session.id, agent.id, &message(MessageDelivery::Queue))
         .await
         .unwrap();
+    harness.wait_for_log(agent.id, "waiting up to").await;
+    assert!(harness.requests.try_recv().is_err());
+
+    harness.connect_probe().await;
+    harness.requests.recv().await.unwrap();
     harness.wait_stopped(session.id).await;
     let agent = harness
         .client
         .get_agent(session.id, agent.id)
         .await
         .unwrap();
-    assert_eq!(agent.state, AgentState::Interrupted);
-    assert_eq!(agent.usage.total_tokens, Some(7));
-    assert!(harness.requests.try_recv().is_err());
+    assert_eq!(agent.state, AgentState::Idle);
 
     let mut cursor = harness.db.read().await.unwrap();
     let events = cursor.load_all_events(agent.id).await.unwrap();
@@ -1196,9 +1237,82 @@ async fn disconnected_probe_interrupts_the_next_request_before_provider_call() {
             .iter()
             .filter(|event| matches!(&event.kind, EventType::InferenceResultStart(_)))
             .count(),
-        1
+        2
     );
+    assert!(events.iter().any(
+        |event| matches!(&event.kind, EventType::Log(log) if log.message == "Session probe reconnected.")
+    ));
     cursor.close().await.unwrap();
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn transient_provider_errors_are_retried_and_only_the_success_is_recorded() {
+    let mut harness =
+        Harness::start(vec![Script::Status(503), Script::Status(429), Script::Text]).await;
+    let (session, agent) = harness.create_agent().await;
+
+    harness
+        .client
+        .submit_request(session.id, agent.id, &message(MessageDelivery::Queue))
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        harness.requests.recv().await.unwrap();
+    }
+    harness.wait_stopped(session.id).await;
+    assert_eq!(
+        harness
+            .client
+            .get_agent(session.id, agent.id)
+            .await
+            .unwrap()
+            .state,
+        AgentState::Idle
+    );
+
+    let mut cursor = harness.db.read().await.unwrap();
+    let events = cursor.load_all_events(agent.id).await.unwrap();
+    let ends: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventType::InferenceResultEnd(end) => Some(&end.outcome),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends.len(), 1);
+    assert!(matches!(ends[0], api::Outcome::Completed { .. }));
+    let retries = events
+        .iter()
+        .filter(|event| matches!(&event.kind, EventType::Log(log) if log.message.contains("retrying in")))
+        .count();
+    assert_eq!(retries, 2);
+    cursor.close().await.unwrap();
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn non_retryable_provider_errors_interrupt_without_retrying() {
+    let mut harness = Harness::start(vec![Script::Status(400), Script::Text]).await;
+    let (session, agent) = harness.create_agent().await;
+
+    harness
+        .client
+        .submit_request(session.id, agent.id, &message(MessageDelivery::Queue))
+        .await
+        .unwrap();
+    harness.requests.recv().await.unwrap();
+    harness.wait_stopped(session.id).await;
+    assert_eq!(
+        harness
+            .client
+            .get_agent(session.id, agent.id)
+            .await
+            .unwrap()
+            .state,
+        AgentState::Interrupted
+    );
+    assert!(harness.requests.try_recv().is_err());
     harness.close().await;
 }
 

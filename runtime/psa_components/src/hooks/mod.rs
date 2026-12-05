@@ -33,3 +33,21 @@ pub use subagent_identity::SubagentIdentity;
 pub use tool_definitions::ToolDefinitionsHook;
 
 pub use psa_agents::hooks::*;
+
+use psa_agents::agent_context::AgentContext;
+
+/// Whether the agent is a fork whose session kept its source session's working
+/// directory, so the directory-derived context it inherited is still current.
+pub(crate) async fn is_fork_in_source_directory(
+    context: &AgentContext<'_>,
+) -> Result<bool, HookError> {
+    if context.agent().forked_from.is_none() {
+        return Ok(false);
+    }
+    let Some(source) = context.session().forked_from else {
+        return Ok(false);
+    };
+
+    let source = context.runtime().get_session(source).await?;
+    Ok(source.working_directory == context.session().working_directory)
+}

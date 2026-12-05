@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod config_registry;
+pub mod config_reload;
 pub mod http;
 mod local_control;
 pub mod server;

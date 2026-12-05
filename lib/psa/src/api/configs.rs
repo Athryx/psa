@@ -14,6 +14,15 @@ pub struct ClientConfig {
     pub default_sandbox_image: Option<String>,
 }
 
+/// The result of reloading the server's `config.toml` and `auth.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReloadedConfig {
+    /// Changed `config.toml` settings that only take effect after a restart,
+    /// such as `server.listen`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restart_required: Vec<String>,
+}
+
 /// Namespace for named agent configurations and skills.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

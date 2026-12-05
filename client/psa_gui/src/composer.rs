@@ -41,8 +41,39 @@ fn select_draft_config(
     choosing_model
 }
 
+/// `/refresh`: reload the server config, agent configurations, or the model catalog.
+fn refresh(mut ui: Signal<Ui>, target: TranscriptTarget, arguments: &str) {
+    let Some(action) = RefreshAction::parse(arguments) else {
+        ui.write().error = Some(format!("Usage: {}", CommandId::Refresh.spec().usage()));
+        return;
+    };
+    if action == RefreshAction::Agents {
+        refresh_configs(ui, target);
+        return;
+    }
+
+    ui.write().drafts.remove(&target);
+    let args = action.as_str().to_owned();
+    spawn(network::record_command(
+        ui,
+        target,
+        CommandId::Refresh,
+        args,
+        async move {
+            if action == RefreshAction::Config {
+                return network::reload_config(ui).await;
+            }
+            let ended = network::resync_models(ui).await;
+            if matches!(ended, Some(Ok(()))) {
+                ui.write().notice = Some("Refreshed the model catalog.".into());
+            }
+            ended
+        },
+    ));
+}
+
 /// A new session's composer also reloads its root-agent choices; elsewhere
-/// `/refresh` only re-runs the server's configuration discovery.
+/// `/refresh agents` only re-runs the server's configuration discovery.
 fn refresh_configs(mut ui: Signal<Ui>, target: TranscriptTarget) {
     if target.agent_id == crate::app::DRAFT_ROOT {
         refresh_draft_configs(ui, target.session_id, target);
@@ -53,7 +84,7 @@ fn refresh_configs(mut ui: Signal<Ui>, target: TranscriptTarget) {
         ui,
         target,
         CommandId::Refresh,
-        String::new(),
+        RefreshAction::Agents.as_str().into(),
         network::refresh_configs(ui, target.session_id),
     ));
 }
@@ -479,7 +510,7 @@ fn run_command(
             return;
         }
         CommandId::Refresh => {
-            refresh_configs(ui, target);
+            refresh(ui, target, &arguments);
             return;
         }
         _ => {}

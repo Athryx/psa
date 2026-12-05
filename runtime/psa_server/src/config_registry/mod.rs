@@ -49,7 +49,8 @@ pub enum DiscoveryError {
 #[derive(Clone)]
 pub struct ConfigRegistry {
     data_dir: PathBuf,
-    agent_defaults: AgentDefaults,
+    /// Shared by clones so a reloaded server config reaches the runtime's copy.
+    agent_defaults: Arc<std::sync::RwLock<AgentDefaults>>,
     /// Rescans and uploads rewrite skill sources; copying them to probes only reads.
     gate: Arc<RwLock<()>>,
 }
@@ -58,18 +59,29 @@ impl ConfigRegistry {
     pub fn new(data_dir: PathBuf) -> Self {
         Self {
             data_dir,
-            agent_defaults: AgentDefaults::default(),
+            agent_defaults: Arc::default(),
             gate: Arc::default(),
         }
     }
 
-    pub fn with_agent_defaults(mut self, agent_defaults: AgentDefaults) -> Self {
-        self.agent_defaults = agent_defaults;
+    pub fn with_agent_defaults(self, agent_defaults: AgentDefaults) -> Self {
+        self.set_agent_defaults(agent_defaults);
         self
     }
 
-    pub fn agent_defaults(&self) -> &AgentDefaults {
-        &self.agent_defaults
+    /// Change the defaults applied to configurations registered from now on.
+    pub fn set_agent_defaults(&self, agent_defaults: AgentDefaults) {
+        *self
+            .agent_defaults
+            .write()
+            .expect("agent defaults lock poisoned") = agent_defaults;
+    }
+
+    pub fn agent_defaults(&self) -> AgentDefaults {
+        self.agent_defaults
+            .read()
+            .expect("agent defaults lock poisoned")
+            .clone()
     }
 
     /// Select exactly the nearest .agents directory, even when it is empty.
@@ -205,6 +217,7 @@ impl ConfigRegistry {
         }
         cursor.upsert_skills(registered_skills).await?;
         for batch in batches {
+            let agent_defaults = self.agent_defaults();
             let agents = batch
                 .agents
                 .into_iter()
@@ -214,7 +227,7 @@ impl ConfigRegistry {
                         additional,
                         &agent_ids,
                         &skill_ids,
-                        &self.agent_defaults,
+                        &agent_defaults,
                     )
                 })
                 .collect::<Vec<_>>();
@@ -606,7 +619,7 @@ fn normalize_absolute(path: &Path) -> Result<PathBuf, DiscoveryError> {
 }
 
 impl psa_agents::config_discovery::ConfigDiscovery for ConfigRegistry {
-    fn agent_defaults(&self) -> &AgentDefaults {
+    fn agent_defaults(&self) -> AgentDefaults {
         ConfigRegistry::agent_defaults(self)
     }
 

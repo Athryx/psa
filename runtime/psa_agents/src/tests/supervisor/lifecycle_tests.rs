@@ -277,8 +277,41 @@ async fn running_worker_executes_queued_updates_before_resuming_inference() {
         assert_eq!(event.session.name, name);
         event.release.send(()).unwrap();
     }
-    // The disconnected probe is consulted only after both hooks, and then
-    // interrupts execution without ever needing a real provider.
+    // The disconnected probe is consulted only after both hooks. The worker
+    // then waits for it to reconnect; interrupting ends the wait without ever
+    // needing a real provider.
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let events = runtime
+                .handle
+                .load_agent_events(
+                    session.id,
+                    agent.id,
+                    psa_store::EventRange {
+                        after: Default::default(),
+                        through: None,
+                        limit: 1000,
+                    },
+                )
+                .await
+                .unwrap();
+            let waiting = events.iter().any(|event| {
+                matches!(&event.kind, EventType::Log(log) if log.message.contains("waiting up to"))
+            });
+            if waiting {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("worker did not wait for the probe");
+    assert!(runtime.handle.is_busy(session.id).await.unwrap());
+    runtime
+        .handle
+        .interrupt(session.id, agent.id)
+        .await
+        .unwrap();
     fixture.wait_idle(&runtime.handle, session.id).await;
     assert_eq!(
         runtime

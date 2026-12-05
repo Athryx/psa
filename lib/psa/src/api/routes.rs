@@ -3,6 +3,8 @@ use crate::api::{AgentDefinitionId, AgentId, ClientQueryId, SessionId};
 
 /// GET client-safe server configuration.
 pub const CONFIG: &str = "/config";
+/// POST a reload of the server's `config.toml` and `auth.toml` from disk.
+pub const CONFIG_RELOAD: &str = "/config/reload";
 
 /// GET the supported providers and configured-authentication flags.
 pub const PROVIDERS: &str = "/providers";

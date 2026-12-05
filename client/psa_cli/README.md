@@ -34,7 +34,8 @@ as the desktop client: `/model` (pinned models and the current one, with a
 | `/sessions`, `/new` | Open a recent session, or start a new one in the open session's probe and directory |
 | `/select agent`, `/select probe` | Before the first message: the root agent, or the probe to start on |
 | `/agents`, `/info` | The session's details and its agents to switch to, or the agent's details and token usage, broken down as in the desktop client |
-| `/model`, `/effort`, `/rename`, `/fork`, `/refresh`, `/compact`, `/goal`, `/sandbox` | As in the desktop client; `/rename` without a name opens an input with the current one |
+| `/model`, `/effort`, `/rename`, `/fork`, `/compact`, `/goal`, `/sandbox` | As in the desktop client; `/rename` without a name opens an input with the current one |
+| `/refresh config\|agents\|models` | Reload the server's `config.toml` and `auth.toml`, rescan agent and skill configurations, or refetch the model catalog |
 | `/settings`, `/help` | Settings; `/help` opens their commands and keys tab |
 | `/pinned-models`, `/pinned-decision-models` | Every model of that kind; Enter pins or unpins the highlighted one. Pins are stored on the server. |
 | `/probes`, `/server status\|restart\|stop` | Probes and sandboxes; manage the local server |

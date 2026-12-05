@@ -91,7 +91,9 @@ impl Fixture {
             client_config: psa::api::ClientConfig {
                 default_agent_name: "root".into(),
                 default_sandbox_image: None,
-            },
+            }
+            .into(),
+            config_reloader: None,
             probes: probes.clone(),
         });
         let (stop, stopped) = oneshot::channel();

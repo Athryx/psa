@@ -64,7 +64,9 @@ pub(super) async fn fixture() -> (
         client_config: psa::api::ClientConfig {
             default_agent_name: "root".into(),
             default_sandbox_image: None,
-        },
+        }
+        .into(),
+        config_reloader: None,
         probes,
     };
     (dir, state, runtime, session, agent)

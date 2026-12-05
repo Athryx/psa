@@ -250,6 +250,24 @@ const SANDBOX_SUBCOMMANDS: &[Subcommand] = &[
     },
 ];
 
+const REFRESH_SUBCOMMANDS: &[Subcommand] = &[
+    Subcommand {
+        name: "config",
+        description: "Reload the server's config.toml and auth.toml",
+        text: None,
+    },
+    Subcommand {
+        name: "agents",
+        description: "Reload agent and skill configurations from disk",
+        text: None,
+    },
+    Subcommand {
+        name: "models",
+        description: "Refetch the model catalog from its providers",
+        text: None,
+    },
+];
+
 const SERVER_SUBCOMMANDS: &[Subcommand] = &[
     Subcommand {
         name: "status",
@@ -290,8 +308,12 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Refresh,
         name: "refresh",
-        description: "Reload agent and skill configurations from disk",
-        arguments: Arguments::None,
+        description: "Reload server config, agent configurations, or the model catalog",
+        arguments: Arguments::Subcommands(SubcommandSet {
+            options: REFRESH_SUBCOMMANDS,
+            bare: None,
+            text: None,
+        }),
         scope: CommandScope::Composer,
         transcript: TranscriptRecord::Client,
         frontends: ALL_FRONTENDS,
@@ -528,6 +550,47 @@ impl SandboxAction {
             .into_iter()
             .find(|action| arguments.trim().eq_ignore_ascii_case(action.as_str()))
     }
+}
+
+/// What `/refresh` reloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshAction {
+    /// The server's `config.toml` and `auth.toml`.
+    Config,
+    /// Agent and skill configurations.
+    Agents,
+    /// The model catalog.
+    Models,
+}
+
+impl RefreshAction {
+    pub const ALL: [Self; 3] = [Self::Config, Self::Agents, Self::Models];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Config => "config",
+            Self::Agents => "agents",
+            Self::Models => "models",
+        }
+    }
+
+    /// Parse `/refresh` arguments; `None` for empty or unrecognized ones.
+    pub fn parse(arguments: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|action| action.as_str().eq_ignore_ascii_case(arguments.trim()))
+    }
+}
+
+/// The notice `/refresh config` shows.
+pub fn describe_reloaded_config(reloaded: &psa::api::ReloadedConfig) -> String {
+    if reloaded.restart_required.is_empty() {
+        return "Reloaded the server's config.toml and auth.toml.".into();
+    }
+    format!(
+        "Reloaded the server's config.toml and auth.toml. Restart the server to apply: {}.",
+        reloaded.restart_required.join(", ")
+    )
 }
 
 /// `/server` subcommands for the local server.

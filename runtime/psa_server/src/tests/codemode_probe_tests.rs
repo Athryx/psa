@@ -51,7 +51,9 @@ async fn real_worker_shares_bash_sessions_in_both_directions() {
         client_config: psa::api::ClientConfig {
             default_agent_name: "root".into(),
             default_sandbox_image: None,
-        },
+        }
+        .into(),
+        config_reloader: None,
         probes: fixture.probes.clone(),
     });
     let (stop_server, stopped_server) = oneshot::channel();

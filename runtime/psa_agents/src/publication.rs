@@ -383,6 +383,14 @@ pub fn status_event(status: super::AgentState) -> NewEvent {
     }))
 }
 
+/// A non-error diagnostic shown to clients.
+pub fn log_event(message: String) -> NewEvent {
+    NewEvent::new(EventType::Log(Log {
+        error: false,
+        message,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

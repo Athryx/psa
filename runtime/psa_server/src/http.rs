@@ -78,7 +78,10 @@ pub struct AppState {
     pub accepting: Arc<AtomicBool>,
     pub probes: crate::probes::ProbeRegistry,
     pub client_key: Arc<str>,
-    pub client_config: api::ClientConfig,
+    pub client_config: crate::config_reload::SharedClientConfig,
+    /// Reloads `config.toml` and `auth.toml`; absent when the server was not
+    /// started from a config file.
+    pub config_reloader: Option<crate::config_reload::ConfigReloader>,
     /// Secrets the built-in bundles use, shared with their factory.
     pub secrets: psa_models::SecretStore,
 }
@@ -213,6 +216,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(|| async { "ok\n" }))
         .route(routes::CONFIG, get(get_config))
+        .route(routes::CONFIG_RELOAD, post(reload_config))
         .route(
             routes::AGENT_CONFIGS,
             post(upsert_agent_configs).get(list_agent_configs),
@@ -300,7 +304,23 @@ async fn require_client_key(
 }
 
 async fn get_config(State(state): State<AppState>) -> Json<api::ClientConfig> {
-    Json(state.client_config)
+    Json(state.client_config.get())
+}
+
+async fn reload_config(
+    State(state): State<AppState>,
+) -> Result<Json<api::ReloadedConfig>, HttpError> {
+    let reloader = state
+        .config_reloader
+        .as_ref()
+        .ok_or(HttpError::Runtime(RuntimeError::Unavailable))?;
+    match reloader.reload().await {
+        Ok(reloaded) => Ok(Json(reloaded)),
+        Err(crate::config_reload::ReloadError::Auth(psa_models::AuthError::Unavailable)) => {
+            Err(HttpError::Runtime(RuntimeError::Unavailable))
+        }
+        Err(error) => Err(HttpError::Invalid(error.to_string())),
+    }
 }
 
 fn require_catalog(state: &AppState) -> Result<&psa_models::ModelCatalog, HttpError> {
@@ -1494,7 +1514,9 @@ mod tests {
             client_config: api::ClientConfig {
                 default_agent_name: "worker".into(),
                 default_sandbox_image: None,
-            },
+            }
+            .into(),
+            config_reloader: None,
             probes,
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1684,7 +1706,9 @@ mod tests {
             client_config: api::ClientConfig {
                 default_agent_name: "root".into(),
                 default_sandbox_image: None,
-            },
+            }
+            .into(),
+            config_reloader: None,
             probes: crate::probes::ProbeRegistry::start("test".into()),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

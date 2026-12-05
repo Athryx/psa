@@ -12,7 +12,7 @@ use std::{collections::HashMap, path::Path, path::PathBuf};
 /// reported to clients as invalid requests, so they are plain messages.
 pub trait ConfigDiscovery: Send + Sync + 'static {
     /// Defaults applied to agent configurations before they are saved.
-    fn agent_defaults(&self) -> &AgentDefaults;
+    fn agent_defaults(&self) -> AgentDefaults;
 
     /// Find the `.agents` directory governing `cwd` on a connected probe.
     fn discover_agents_dir<'a>(

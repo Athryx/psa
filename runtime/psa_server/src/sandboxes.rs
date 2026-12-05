@@ -142,7 +142,7 @@ async fn create_sandbox(
     let image = request
         .image
         .filter(|image| !image.trim().is_empty())
-        .or_else(|| state.client_config.default_sandbox_image.clone())
+        .or_else(|| state.client_config.get().default_sandbox_image)
         .ok_or(SandboxError::ImageRequired)?;
     let probe_id = ProbeId(Uuid::new_v4());
     let name = request

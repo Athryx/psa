@@ -312,3 +312,95 @@ async fn startup_inherits_session_model_and_updates_leave_explicit_definition_mo
     runtime.shutdown().await.unwrap();
     fixture.probes.shutdown().await;
 }
+
+async fn count_system_messages(database: &Database, agent: AgentId, description: &str) -> usize {
+    let mut cursor = database.read().await.unwrap();
+    let events = cursor.load_all_events(agent).await.unwrap();
+    cursor.close().await.unwrap();
+    events
+        .iter()
+        .filter(|event| {
+            matches!(&event.kind, EventType::Message(message)
+                if message.description.as_deref() == Some(description))
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn forks_repeat_cwd_context_only_in_another_working_directory() {
+    let mut fixture = Fixture::new(false).await;
+    let runtime = fixture.start_with(BuiltinComponents::default()).await;
+    let definition = runtime
+        .handle
+        .create_agent_definition(psa_store::CreateAgentDefinition {
+            name: "cwd".into(),
+            bundles: vec![
+                psa::api::BundleConfig::Startup {
+                    base_prompt: true,
+                    project_context: false,
+                    cwd: true,
+                    skills: false,
+                },
+                psa::api::BundleConfig::StopWithoutTools,
+            ],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let session = fixture.create_session(&runtime.handle).await;
+    let agent = runtime
+        .handle
+        .create_agent(
+            session.id,
+            psa_agents::NewAgent {
+                definition_id: definition.id,
+                ..agent_request()
+            },
+        )
+        .await
+        .unwrap();
+    fixture
+        .next("create", agent.id)
+        .await
+        .release
+        .send(())
+        .unwrap();
+    fixture.wait_idle(&runtime.handle, session.id).await;
+    assert_eq!(
+        count_system_messages(&fixture.db, agent.id, "Working directory").await,
+        1
+    );
+
+    for (working_directory, expected) in [(None, 1), (Some("/elsewhere"), 2)] {
+        let fork = runtime
+            .handle
+            .fork_session(
+                session.id,
+                psa::api::ForkSession {
+                    point: psa::api::ForkPoint::Head,
+                    metadata: psa::api::UpdateSession {
+                        working_directory: working_directory.map(Into::into),
+                        ..Default::default()
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        let child = &fork.agents[0];
+        fixture
+            .next("create", child.id)
+            .await
+            .release
+            .send(())
+            .unwrap();
+        fixture.wait_idle(&runtime.handle, fork.session.id).await;
+        assert_eq!(
+            count_system_messages(&fixture.db, child.id, "Working directory").await,
+            expected,
+            "fork into {working_directory:?}"
+        );
+    }
+
+    runtime.shutdown().await.unwrap();
+    fixture.probes.shutdown().await;
+}

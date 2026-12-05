@@ -32,7 +32,8 @@ pub struct RuntimeHandle {
     /// Rescans and config writes take it exclusively; agent creation downgrades
     /// to shared after its rescan, so creations on different probes overlap.
     configuration_gate: std::sync::Arc<tokio::sync::RwLock<()>>,
-    default_model_config: llm_api::providers::ModelConfig,
+    /// Shared by clones so a reloaded server config reaches every handle.
+    default_model_config: std::sync::Arc<std::sync::RwLock<llm_api::providers::ModelConfig>>,
     components: std::sync::Arc<dyn crate::factory::ComponentFactory>,
 }
 
@@ -55,7 +56,9 @@ impl RuntimeHandle {
             configuration: None,
             probes: None,
             configuration_gate: Default::default(),
-            default_model_config: psa_config::server::default_model_config(),
+            default_model_config: std::sync::Arc::new(std::sync::RwLock::new(
+                psa_config::server::default_model_config(),
+            )),
             components,
         }
     }
@@ -66,11 +69,19 @@ impl RuntimeHandle {
     }
 
     pub(crate) fn with_default_model_config(
-        mut self,
+        self,
         default_model_config: llm_api::providers::ModelConfig,
     ) -> Self {
-        self.default_model_config = default_model_config;
+        self.set_default_model_config(default_model_config);
         self
+    }
+
+    /// Change the model configuration of sessions created without one.
+    pub fn set_default_model_config(&self, default_model_config: llm_api::providers::ModelConfig) {
+        *self
+            .default_model_config
+            .write()
+            .expect("default model config lock poisoned") = default_model_config;
     }
 
     pub(crate) fn with_catalog(mut self, catalog: Option<psa_models::ModelCatalog>) -> Self {
@@ -157,9 +168,12 @@ impl RuntimeHandle {
         &self,
         request: api::CreateSession,
     ) -> Result<psa_store::Session, RuntimeError> {
-        let model_config = request
-            .model_config
-            .unwrap_or_else(|| self.default_model_config.clone());
+        let model_config = request.model_config.unwrap_or_else(|| {
+            self.default_model_config
+                .read()
+                .expect("default model config lock poisoned")
+                .clone()
+        });
         self.validate_decision_model(request.decision_model.as_ref())
             .await?;
         let agents_dir = self

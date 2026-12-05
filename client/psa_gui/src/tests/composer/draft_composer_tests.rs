@@ -541,13 +541,13 @@ fn root_composer_is_blank_and_refresh_is_a_command() {
     root_input(&mut dom, textarea, "/ref");
     assert!(dioxus_ssr::render(&dom).contains("/refresh"));
     root_key(&mut dom, textarea, Key::Tab);
-    assert_eq!(root_draft(&dom), "/refresh");
+    assert_eq!(root_draft(&dom), "/refresh ");
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn root_refresh_executes_from_completion_and_is_not_sent_as_text() {
     let (mut dom, textarea) = mount_root();
-    root_input(&mut dom, textarea, "/refresh");
+    root_input(&mut dom, textarea, "/refresh agents");
     root_key(&mut dom, textarea, Key::Enter);
     let html = dioxus_ssr::render(&dom);
     assert!(root_draft(&dom).is_empty(), "{html}");

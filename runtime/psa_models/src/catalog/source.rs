@@ -39,11 +39,7 @@ impl CatalogSource {
         }
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
-            .user_agent(concat!(
-                "pi/1.7.0 (compatible; psa/",
-                env!("CARGO_PKG_VERSION"),
-                ")"
-            ))
+            .user_agent(concat!("psa/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(CatalogError::Http)?;
         Ok(Self { base_url, client })

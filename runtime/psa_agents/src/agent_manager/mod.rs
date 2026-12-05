@@ -3,8 +3,8 @@
 use super::{
     Agent, AgentError, AgentId,
     agent_context::AgentContext,
-    agent_projection::AgentProjection,
-    publication::{Publication, status_event},
+    agent_projection::{AgentProjection, PreparedRequest},
+    publication::{Publication, log_event, status_event},
     runtime_handle::RuntimeHandle,
     supervisor::{BoundaryReply, CommandWork, LifecycleHook, SupervisorClient},
 };
@@ -28,9 +28,10 @@ use psa::api::events::*;
 use psa_models::ProviderRegistry;
 use psa_store::NewEvent;
 use psa_store::{AddEventResult, Database, EventBatchItem, Session};
-use std::{sync::Arc, time::Instant};
+use std::{collections::HashSet, sync::Arc, time::Instant};
 use tokio::{sync::Mutex, task::JoinHandle};
 
+mod retry;
 #[cfg(any(test, feature = "testing"))]
 #[path = "../tests/agent_manager/testing.rs"]
 pub mod testing;
@@ -346,28 +347,56 @@ impl AgentManagerState {
             })?;
 
         let started = Instant::now();
-        let mut response = ModelResponse::new(request.history.config.clone());
-        let generated = match providers.resolve_reasoning(&request.history.config).await {
-            Err(error) => Some(Err(error)),
+        let mut attempt_id = invocation.to_owned();
+        let response = match providers.resolve_reasoning(&request.history.config).await {
+            Err(error) => {
+                let mut response = ModelResponse::new(request.history.config.clone());
+                response.outcome = Outcome::Failed(error);
+                response
+            }
             Ok(reasoning) => {
                 request.config.reasoning = reasoning;
-                tokio::select! {
-                    biased;
-                    _ = wait_for_interrupt(&mut self.session, controls) => {
-                        response.outcome = Outcome::Cancelled;
-                        None
+                let mut attempt = 1;
+                loop {
+                    let response = self
+                        .generate_response(&provider, &request, controls, &attempt_id)
+                        .await?;
+                    let Outcome::Failed(error) = &response.outcome else {
+                        break response;
+                    };
+                    if !error.is_retryable() || attempt >= retry::MAX_INFERENCE_ATTEMPTS {
+                        break response;
                     }
-                    generated = provider.generate(&request.history, &request.config) => Some(generated),
+                    let Some(delay) = retry::retry_delay(attempt, error.retry_after()) else {
+                        break response;
+                    };
+
+                    // Streamed items of the failed attempt are never committed.
+                    self.publication.discard_pending(self.agent.id).await;
+                    self.persist_events(&[log_event(format!(
+                        "Model request failed ({error}); retrying in {:.1}s (attempt {} of {}).",
+                        delay.as_secs_f64(),
+                        attempt + 1,
+                        retry::MAX_INFERENCE_ATTEMPTS
+                    ))])
+                    .await?;
+                    let interrupted = tokio::select! {
+                        biased;
+                        _ = wait_for_interrupt(&mut self.session, controls) => true,
+                        _ = tokio::time::sleep(delay) => false,
+                    };
+                    if interrupted {
+                        let mut response = ModelResponse::new(request.history.config.clone());
+                        response.outcome = Outcome::Cancelled;
+                        break response;
+                    }
+
+                    attempt += 1;
+                    attempt_id = format!("{invocation}:retry{attempt}");
                 }
             }
         };
-        match generated {
-            Some(Ok(stream)) => {
-                response = self.collect_response(stream, controls, invocation).await?;
-            }
-            Some(Err(error)) => response.outcome = Outcome::Failed(error),
-            None => {}
-        }
+        let invocation = attempt_id.as_str();
 
         let successful = matches!(
             response.outcome,
@@ -406,6 +435,83 @@ impl AgentManagerState {
         self.persist_promoted_events(&events, &promotions).await?;
         self.publication.discard_pending(self.agent.id).await;
         Ok(())
+    }
+
+    /// Wait for the session probe to reconnect. Interrupts the agent and
+    /// returns `None` if it stays offline or the wait is interrupted.
+    async fn wait_for_probe(
+        &mut self,
+        probes: &ProbeRegistry,
+        controls: &mut UnboundedMailbox<AgentManagerMessage>,
+    ) -> Result<Option<ProbeHandle>, AgentError> {
+        let timeout = retry::PROBE_RECONNECT_TIMEOUT;
+        self.persist_events(&[log_event(format!(
+            "Session probe is disconnected; waiting up to {}s for it to reconnect.",
+            timeout.as_secs()
+        ))])
+        .await?;
+
+        // The session's probe may change while waiting, so re-read it on each update.
+        let reconnected = tokio::time::timeout(timeout, async {
+            loop {
+                let probe_id = self.session.probe_id;
+                tokio::select! {
+                    biased;
+                    message = controls.recv() => match message {
+                        Some(AgentManagerMessage::SessionUpdated { session }) => self.session = session,
+                        Some(AgentManagerMessage::Interrupt) | None => return None,
+                    },
+                    probe = probes.wait_for_handle(probe_id) => return probe.ok(),
+                }
+            }
+        })
+        .await;
+
+        match reconnected {
+            Ok(Some(probe)) => {
+                self.persist_events(&[log_event("Session probe reconnected.".into())])
+                    .await?;
+                Ok(Some(probe))
+            }
+            Ok(None) => {
+                self.interrupt().await?;
+                Ok(None)
+            }
+            Err(_) => {
+                self.persist_events(&[NewEvent::new(EventType::StatusChange(StatusChange {
+                    new_status: AgentState::Interrupted,
+                    reason: Some("session probe is disconnected".into()),
+                }))])
+                .await?;
+                self.interrupt().await?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Send one model request and stream its response, stopping on interrupt.
+    async fn generate_response(
+        &mut self,
+        provider: &impl ApiProvider,
+        request: &PreparedRequest,
+        controls: &mut UnboundedMailbox<AgentManagerMessage>,
+        invocation: &str,
+    ) -> Result<ModelResponse, AgentError> {
+        let mut response = ModelResponse::new(request.history.config.clone());
+        let generated = tokio::select! {
+            biased;
+            _ = wait_for_interrupt(&mut self.session, controls) => None,
+            generated = provider.generate(&request.history, &request.config) => Some(generated),
+        };
+        match generated {
+            Some(Ok(stream)) => {
+                response = self.collect_response(stream, controls, invocation).await?;
+            }
+            Some(Err(error)) => response.outcome = Outcome::Failed(error),
+            None => response.outcome = Outcome::Cancelled,
+        }
+
+        Ok(response)
     }
 
     async fn collect_response(
@@ -451,18 +557,19 @@ impl AgentManagerState {
     }
 }
 
+/// Repair an incomplete event stream and return the repaired state.
 pub(crate) async fn recover_agent(
     db: &Database,
     publication: &Publication,
     id: AgentId,
-) -> Result<(), AgentError> {
+) -> Result<AgentManagerState, AgentError> {
     let mut state = AgentManagerState::load_persisted(db.clone(), publication.clone(), id).await?;
     let events = build_recovery_events(&state.agent, &state.context)?;
     if !events.is_empty() {
         state.persist_events(&events).await?;
     }
 
-    Ok(())
+    Ok(state)
 }
 
 pub(crate) fn build_recovery_events(
@@ -490,14 +597,19 @@ pub(crate) fn build_recovery_events(
         })?;
     }
     let completed_result = agent.state == AgentState::Idle && context.has_completed_result();
+    let resolved: HashSet<&str> = context
+        .items()
+        .iter()
+        .filter_map(|item| match &item.kind {
+            HistoryItemKind::ToolResult(result) => Some(result.call_id.as_str()),
+            _ => None,
+        })
+        .collect();
     for item in context.items() {
         let HistoryItemKind::ToolCall(call) = &item.kind else {
             continue;
         };
-        let has_result = context.items().iter().any(|item| {
-            matches!(&item.kind, HistoryItemKind::ToolResult(result) if result.call_id == call.call_id)
-        });
-        if has_result {
+        if resolved.contains(call.call_id.as_str()) {
             continue;
         }
 
@@ -763,15 +875,12 @@ pub(crate) async fn run_worker(
                 continue;
             }
 
-            let Ok(probe) = probes.handle(state.session.probe_id).await else {
-                state
-                    .persist_events(&[NewEvent::new(EventType::StatusChange(StatusChange {
-                        new_status: AgentState::Interrupted,
-                        reason: Some("session probe is disconnected".into()),
-                    }))])
-                    .await?;
-                state.interrupt().await?;
-                continue;
+            let probe = match probes.handle(state.session.probe_id).await {
+                Ok(probe) => probe,
+                Err(_) => match state.wait_for_probe(&probes, &mut controls).await? {
+                    Some(probe) => probe,
+                    None => continue,
+                },
             };
 
             if run_hooks(

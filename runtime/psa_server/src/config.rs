@@ -8,7 +8,11 @@ use psa_config::{
     PathIoError, paths,
     server::{self, ServerConfig},
 };
-use std::{net::SocketAddr, num::NonZeroUsize, path::PathBuf};
+use std::{
+    net::SocketAddr,
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Parser)]
 #[command(about = "PSA session and event server", version)]
@@ -50,6 +54,45 @@ pub struct ResolvedConfig {
     pub default_sandbox_image: Option<String>,
     pub max_concurrent_decision_calls: NonZeroUsize,
     pub probe_binary: Option<PathBuf>,
+    /// The `config.toml` settings read only at startup, as the file had them.
+    pub restart_settings: RestartSettings,
+}
+
+/// `config.toml` settings that take effect only when the server starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartSettings {
+    host: bool,
+    listen: SocketAddr,
+    database_path: PathBuf,
+    autostart_local_probe: bool,
+}
+
+impl RestartSettings {
+    pub fn new(config: &ServerConfig) -> Self {
+        Self {
+            host: config.host,
+            listen: config.server.listen,
+            database_path: config.database.path.clone(),
+            autostart_local_probe: config.server.autostart_local_probe,
+        }
+    }
+
+    /// Names of the settings that differ in `other`.
+    pub fn list_changes(&self, other: &Self) -> Vec<String> {
+        [
+            ("host", self.host != other.host),
+            ("server.listen", self.listen != other.listen),
+            ("database.path", self.database_path != other.database_path),
+            (
+                "server.autostart_local_probe",
+                self.autostart_local_probe != other.autostart_local_probe,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, changed)| *changed)
+        .map(|(name, _)| name.to_owned())
+        .collect()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -105,21 +148,9 @@ impl StartOptions {
             server::ensure_default_config(&config_path, &data_dir).await?;
         }
 
-        let contents = tokio::fs::read_to_string(&config_path)
-            .await
-            .map_err(|source| ConfigError::Io {
-                path: config_path.clone(),
-                source,
-            })?;
-        let config = ServerConfig::parse(&contents).map_err(|source| ConfigError::Parse {
-            path: config_path.clone(),
-            source,
-        })?;
-        if config.database.path.as_os_str().is_empty() {
-            return Err(ConfigError::EmptyDatabasePath);
-        }
-
-        psa_components::bundles::validate_completion_config(&config.agent_defaults.bundles)?;
+        let config = load_server_config(&config_path).await?;
+        let restart_settings = RestartSettings::new(&config);
+        let sandbox_image = default_sandbox_image(&config);
 
         let database_path = data_dir.join(config.database.path);
         Ok(ResolvedConfig {
@@ -132,12 +163,39 @@ impl StartOptions {
             autostart_local_probe: config.server.autostart_local_probe,
             session_defaults: config.session_defaults,
             agent_defaults: config.agent_defaults,
-            default_sandbox_image: config
-                .sandboxes
-                .default_image
-                .filter(|image| !image.trim().is_empty()),
+            default_sandbox_image: sandbox_image,
             max_concurrent_decision_calls: config.decisions.max_concurrent_calls,
             probe_binary: self.probe_binary,
+            restart_settings,
         })
     }
+}
+
+/// Read and validate the server's `config.toml`.
+pub async fn load_server_config(path: &Path) -> Result<ServerConfig, ConfigError> {
+    let contents = tokio::fs::read_to_string(path)
+        .await
+        .map_err(|source| ConfigError::Io {
+            path: path.to_owned(),
+            source,
+        })?;
+    let config = ServerConfig::parse(&contents).map_err(|source| ConfigError::Parse {
+        path: path.to_owned(),
+        source,
+    })?;
+    if config.database.path.as_os_str().is_empty() {
+        return Err(ConfigError::EmptyDatabasePath);
+    }
+
+    psa_components::bundles::validate_completion_config(&config.agent_defaults.bundles)?;
+    Ok(config)
+}
+
+/// The new-session sandbox image, treating a blank one as unset.
+pub fn default_sandbox_image(config: &ServerConfig) -> Option<String> {
+    config
+        .sandboxes
+        .default_image
+        .clone()
+        .filter(|image| !image.trim().is_empty())
 }

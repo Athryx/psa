@@ -296,17 +296,28 @@ impl AgentProjection {
                     return Err(invalid("overlapping inference result blocks"));
                 }
 
-                let history = self.build_history()?;
-                if history.config != start.model_config {
+                let config = self
+                    .model_config
+                    .as_ref()
+                    .ok_or(RequestError::MissingModel)?;
+                if *config != start.model_config {
                     return Err(invalid(
                         "result model snapshot differs from the active context model",
                     ));
                 }
-                api::validate_request(
-                    &history,
-                    history.config.model.provider,
-                    &start.request_config,
-                )?;
+                // `prepare_request` validates the full history before every live
+                // request. Checking it again for each stored start would make
+                // replay quadratic, so only the request settings are checked here.
+                let settings = AgentHistory {
+                    config: config.clone(),
+                    items: Vec::new(),
+                    tools: self
+                        .tools
+                        .iter()
+                        .map(|tool| tool.definition.clone())
+                        .collect(),
+                };
+                api::validate_request(&settings, config.model.provider, &start.request_config)?;
 
                 self.open = Some(OpenInferenceResult {
                     start: start.clone(),

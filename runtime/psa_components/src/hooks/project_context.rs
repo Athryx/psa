@@ -1,4 +1,4 @@
-use super::{Hook, HookError};
+use super::{Hook, HookError, is_fork_in_source_directory};
 use psa::api::{
     events::{EventType, Log, Message},
     probes::Event,
@@ -39,6 +39,11 @@ impl Hook for ProjectContextHook {
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
     ) -> Result<(), HookError> {
+        // A fork in its source's directory inherited this context.
+        if is_fork_in_source_directory(context).await? {
+            return Ok(());
+        }
+
         let directories = ancestor_directories(&context.session().working_directory)?;
         let probe = context.probe()?;
         let loaded = tokio::select! {

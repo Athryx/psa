@@ -156,7 +156,7 @@ impl RuntimeHandle {
         let defaults = self
             .configuration
             .as_ref()
-            .map(|configuration| configuration.agent_defaults().clone())
+            .map(|configuration| configuration.agent_defaults())
             .unwrap_or_default();
         let configs: Vec<api::AgentConfig> = configs
             .into_iter()

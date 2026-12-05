@@ -770,7 +770,7 @@ fn refresh_is_a_command_for_existing_agents_and_is_not_sent_as_text() {
     let (mut dom, textarea) = mount();
     input(&mut dom, textarea, "/ref");
     assert!(dioxus_ssr::render(&dom).contains("/refresh"));
-    input(&mut dom, textarea, "/refresh");
+    input(&mut dom, textarea, "/refresh agents");
     key(&mut dom, textarea, Key::Enter);
     let html = dioxus_ssr::render(&dom);
     assert!(!html.contains("only available before creating"), "{html}");
@@ -849,7 +849,15 @@ fn picker_options_tab_complete_to_their_typed_command_form() {
         completions("/sandbox "),
         [Some("/sandbox start".into()), Some("/sandbox stop".into())]
     );
-    assert_eq!(completions("/refr"), [Some("/refresh".into())]);
+    assert_eq!(completions("/refr"), [Some("/refresh ".into())]);
+    assert_eq!(
+        completions("/refresh "),
+        [
+            Some("/refresh config".into()),
+            Some("/refresh agents".into()),
+            Some("/refresh models".into())
+        ]
+    );
     assert_eq!(completions("/sand"), [Some("/sandbox ".into())]);
     assert_eq!(
         completions("/goal re"),

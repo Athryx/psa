@@ -6,9 +6,9 @@ use super::{
 };
 use client_shared::{
     COMMANDS, CommandContext, CommandId, CommandMenu, Frontend, LocalServerStatus, MenuAction,
-    MenuContext, SandboxAction, ServerAction, agent_tree, build_command_menu, build_effort_config,
-    build_root_model_menu, cache_hit_rate, group_digits, local::LocalServerManager,
-    token_difference,
+    MenuContext, RefreshAction, SandboxAction, ServerAction, agent_tree, build_command_menu,
+    build_effort_config, build_root_model_menu, cache_hit_rate, group_digits,
+    local::LocalServerManager, token_difference,
 };
 use llm_api::providers::{Effort, Model, ModelConfig};
 use psa::api::{
@@ -165,10 +165,7 @@ impl App {
                 self.network
                     .fork_session(view.session_id, view.agent_id, arguments);
             }
-            CommandId::Refresh => {
-                let view = self.view.as_ref().unwrap();
-                self.network.refresh_configs(view.session_id, view.agent_id);
-            }
+            CommandId::Refresh => self.refresh(&arguments),
             CommandId::Sandbox => self.change_sandbox(&arguments),
             CommandId::Compact => {
                 let instructions = Some(arguments).filter(|text| !text.is_empty());
@@ -346,6 +343,18 @@ impl App {
         };
         self.network
             .update_session(view.session_id, view.agent_id, command, update, notice);
+    }
+
+    fn refresh(&mut self, arguments: &str) {
+        let Some(action) = RefreshAction::parse(arguments) else {
+            self.set_error(format!("Usage: {}", CommandId::Refresh.spec().usage()));
+            return;
+        };
+        let target = self
+            .view
+            .as_ref()
+            .map(|view| (view.session_id, view.agent_id));
+        self.network.refresh(action, target);
     }
 
     fn change_sandbox(&mut self, arguments: &str) {

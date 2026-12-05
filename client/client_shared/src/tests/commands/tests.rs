@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn refresh_command_parses_actions() {
+    assert_eq!(
+        parse_composer_input("/refresh agents", Frontend::Gui),
+        ComposerInput::Command {
+            id: CommandId::Refresh,
+            arguments: "agents".into()
+        }
+    );
+    assert_eq!(
+        RefreshAction::parse(" Config "),
+        Some(RefreshAction::Config)
+    );
+    assert_eq!(RefreshAction::parse("models"), Some(RefreshAction::Models));
+    assert_eq!(RefreshAction::parse(""), None);
+    assert_eq!(RefreshAction::parse("skills"), None);
+}
+
+#[test]
 fn sandbox_command_parses_actions() {
     assert_eq!(
         parse_composer_input("/sandbox stop", Frontend::Tui),
@@ -176,7 +194,11 @@ fn records_are_built_only_for_client_saved_commands() {
 
 #[test]
 fn completions_and_usage_describe_arguments() {
-    assert_eq!(CommandId::Refresh.spec().completion(), "/refresh");
+    assert_eq!(CommandId::Refresh.spec().completion(), "/refresh ");
+    assert_eq!(
+        CommandId::Refresh.spec().usage(),
+        "/refresh config | agents | models"
+    );
     assert_eq!(CommandId::NewSession.spec().completion(), "/new");
     assert_eq!(CommandId::Compact.spec().completion(), "/compact ");
     assert_eq!(CommandId::Compact.spec().usage(), "/compact [focus]");
