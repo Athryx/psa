@@ -105,7 +105,7 @@ fn typing_replaces_a_highlighted_suggestion() {
 }
 
 #[tokio::test]
-async fn quit_runs_from_the_command_line_and_twice_ctrl_c() {
+async fn quit_runs_from_the_command_line_and_ctrl_c_on_an_empty_input() {
     let mut app = new_app();
     type_text(&mut app, "/quit");
     app.handle_terminal_event(key(KeyCode::Enter));
@@ -115,8 +115,6 @@ async fn quit_runs_from_the_command_line_and_twice_ctrl_c() {
     type_text(&mut app, "draft");
     app.handle_terminal_event(key_with(KeyCode::Char('c'), KeyModifiers::CONTROL));
     assert!(app.composer.is_empty() && !app.quit);
-    app.handle_terminal_event(key_with(KeyCode::Char('c'), KeyModifiers::CONTROL));
-    assert!(!app.quit);
     app.handle_terminal_event(key_with(KeyCode::Char('c'), KeyModifiers::CONTROL));
     assert!(app.quit);
 }
@@ -393,4 +391,69 @@ async fn clicking_the_scrollbar_jumps_to_that_position() {
     assert_eq!(app.scroll, 0, "the bottom follows new output");
     app.handle_terminal_event(mouse(left, 40, 0));
     assert_eq!(app.scroll, 0, "outside the scrollbar");
+}
+
+#[tokio::test]
+async fn up_and_down_recall_recorded_inputs_and_restore_the_draft() {
+    use psa::api::{
+        CommandOutcome, PendingEvent, StreamMessage,
+        events::{CommandRecord, EventType, Message, MessageType},
+    };
+    let mut app = new_app();
+    app.open_agent(SessionId(1), AgentId(2));
+    let command = CommandRecord {
+        name: "goal".into(),
+        args: "pause".into(),
+        outcome: CommandOutcome::Succeeded,
+        output: None,
+    };
+    for (id, kind) in [
+        EventType::Message(Message::text(MessageType::Human, "hello")),
+        EventType::Command(command),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pending = PendingEvent {
+            id: format!("{id}").into(),
+            revision: 1,
+            session_id: SessionId(1),
+            agent_id: AgentId(2),
+            kind,
+        };
+        let view = app.view.as_mut().unwrap();
+        view.transcript.apply(StreamMessage::Upsert { pending });
+    }
+
+    type_text(&mut app, "draft");
+    app.handle_terminal_event(key(KeyCode::Up));
+    assert_eq!(app.composer.text(), "/goal pause");
+    assert!(app.command_menu().is_none(), "history keeps the arrow keys");
+    app.handle_terminal_event(key(KeyCode::Up));
+    assert_eq!(app.composer.text(), "hello");
+    app.handle_terminal_event(key(KeyCode::Down));
+    app.handle_terminal_event(key(KeyCode::Down));
+    assert_eq!(app.composer.text(), "draft");
+}
+
+#[tokio::test]
+async fn ctrl_c_keeps_cleared_text_for_recall_across_agents() {
+    let ctrl_c = key_with(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let mut app = new_app();
+    app.open_agent(SessionId(1), AgentId(2));
+    type_text(&mut app, "unsent");
+    app.handle_terminal_event(ctrl_c.clone());
+    assert!(app.composer.is_empty());
+
+    app.open_agent(SessionId(1), AgentId(3));
+    app.handle_terminal_event(key(KeyCode::Up));
+    assert!(app.composer.is_empty(), "history is per agent");
+
+    app.open_agent(SessionId(1), AgentId(2));
+    app.handle_terminal_event(key(KeyCode::Up));
+    assert_eq!(app.composer.text(), "unsent");
+    app.handle_terminal_event(key(KeyCode::Down));
+    assert!(app.composer.is_empty());
+    app.handle_terminal_event(ctrl_c);
+    assert!(app.quit);
 }

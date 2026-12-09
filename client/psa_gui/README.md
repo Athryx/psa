@@ -50,7 +50,10 @@ clears carry a mount/edit revision and are rejected after newer typing. Shared
 draft identities survive duplicate panes and draft-to-agent promotion. Key and
 pointer-submit actions carry fresh DOM snapshots; forms submit named DOM values.
 Do not replace `apply_snapshot` with `DraftStore::insert`: the latter is an
-intentional edit command. `interaction.rs` keeps slider/divider movement local
+intentional edit command. In an empty prompt, or at the start of a draft, Up
+recalls the agent's earlier messages and commands (`client_shared::InputHistory`);
+`insert_recalled` marks such text so arrows keep stepping until it is edited.
+`interaction.rs` keeps slider/divider movement local
 and publishes semantic commits, not every pointer event.
 
 New-tab focus waits for the selected prompt to mount and become enabled; later
@@ -99,11 +102,11 @@ to the agent's previous or next turn, found by paging its history, keeping the
 arrangement and expanded items. Fills come from a fixed, validated categorical
 palette in category order; text carries no series color.
 
-`transcript_nav.rs` overlays the user's messages as ticks in the transcript's
+`transcript_nav.rs` overlays the user's messages and commands as ticks in the transcript's
 top-right corner; hovering or focusing them lists previews. Choosing one moves
 the window and publishes `data-jump-revision`/`data-jump-row`; the viewport
 controller scrolls to that row once mounted and marks the navigator entry for
-the current reading position. It lists the most recent loaded messages only.
+the current reading position. It lists the most recent loaded inputs only.
 
 Run headless checks with `cargo test -p psa_gui` and browser-controller checks with
 `node --test client/psa_gui/src/*.test.cjs` from the workspace root. Tests cover the renderer-free

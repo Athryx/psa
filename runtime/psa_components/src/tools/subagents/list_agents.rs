@@ -1,6 +1,6 @@
-use super::{format_tool_output, require_coordinator};
+use crate::tools::messaging::{format_tool_output, require_messaging};
 use crate::{
-    bundles::subagents::SubagentCoordinator,
+    bundles::messaging::SessionMessaging,
     prompts,
     tools::{Tool, ToolOutput, typed_tool_execute},
 };
@@ -13,7 +13,10 @@ use std::time::Duration;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ListAgentsArgs {
-    #[serde(default, deserialize_with = "super::deserialize_present")]
+    #[serde(
+        default,
+        deserialize_with = "crate::tools::messaging::deserialize_present"
+    )]
     #[schemars(schema_with = "bool_schema")]
     all: Option<bool>,
 }
@@ -21,10 +24,10 @@ fn bool_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({"type":"boolean"})
 }
 pub struct ListAgents {
-    handle: SubagentCoordinator,
+    handle: SessionMessaging,
 }
 impl ListAgents {
-    pub fn with_handle(handle: SubagentCoordinator) -> Self {
+    pub fn with_handle(handle: SessionMessaging) -> Self {
         Self { handle }
     }
     pub(crate) fn definition() -> ToolDefinition {
@@ -40,7 +43,7 @@ impl ListAgents {
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
     ) -> ToolOutput {
-        let _handle = match require_coordinator(&self.handle, context) {
+        let _handle = match require_messaging(&self.handle, context) {
             Ok(handle) => handle,
             Err(error) => return ToolOutput::error(prompts::text(error)),
         };

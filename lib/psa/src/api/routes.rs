@@ -52,6 +52,8 @@ pub const GLOBAL_EVENTS: &str = "/events";
 pub const SESSION: &str = "/sessions/{session_id}";
 /// POST a session fork at a history boundary.
 pub const FORK: &str = "/sessions/{session_id}/fork";
+/// POST to resume every interrupted agent in the session.
+pub const RESUME: &str = "/sessions/{session_id}/resume";
 /// GET session agents or POST a new agent from a named configuration.
 pub const AGENTS: &str = "/sessions/{session_id}/agents";
 /// GET one agent within its session.
@@ -69,6 +71,8 @@ pub const COMMANDS: &str = "/sessions/{session_id}/agents/{agent_id}/commands";
 /// POST a response to an outstanding scoped client query.
 pub const CLIENT_QUERY_RESPONSE: &str =
     "/sessions/{session_id}/agents/{agent_id}/queries/{query_id}/response";
+/// GET a page of the session's message board posts, oldest first.
+pub const SESSION_BOARD: &str = "/sessions/{session_id}/board";
 /// GET session event pages or SSE, using session-position cursors.
 pub const SESSION_EVENTS: &str = "/sessions/{session_id}/events";
 /// GET agent event pages or SSE, using agent-event-ID cursors.

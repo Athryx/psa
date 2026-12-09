@@ -211,6 +211,8 @@ pub struct Transcript {
     tool_results: Arc<HashMap<(AgentId, String), Arc<BTreeMap<RowId, RowPayload>>>>,
     display_index: [Arc<Vec<RowId>>; DISPLAY_CATEGORIES],
     human_messages: Arc<Vec<RowId>>,
+    /// Human messages and commands together.
+    user_inputs: Arc<Vec<RowId>>,
     inference_starts: Arc<Vec<RowId>>,
     inference_ends: Arc<Vec<RowId>>,
     context_resets: Arc<Vec<RowId>>,
@@ -236,6 +238,7 @@ impl Transcript {
             tool_results: Arc::default(),
             display_index: Default::default(),
             human_messages: Arc::default(),
+            user_inputs: Arc::default(),
             inference_starts: Arc::default(),
             inference_ends: Arc::default(),
             context_resets: Arc::default(),
@@ -265,7 +268,7 @@ impl Transcript {
             self.fallback_context_state = Arc::default();
             let payload = RowPayload::Committed(key, self.committed[&key].clone());
             self.index_display_row(&payload);
-            self.index_human_message(&payload);
+            self.index_user_input(&payload);
             self.index_context_marker(&payload);
             self.index_tool_result(payload);
         }
@@ -351,19 +354,30 @@ impl Transcript {
         matches!(kind, EventType::Message(message) if message.message_type == MessageType::Human)
     }
 
-    fn index_human_message(&mut self, payload: &RowPayload) {
-        if !Self::is_human_message(payload.kind()) {
+    fn is_user_input(kind: &EventType) -> bool {
+        Self::is_human_message(kind) || matches!(kind, EventType::Command(_))
+    }
+
+    fn index_user_input(&mut self, payload: &RowPayload) {
+        if !Self::is_user_input(payload.kind()) {
             return;
         }
         let id = payload.id();
-        if let Err(index) = self.human_messages.binary_search(&id) {
-            Arc::make_mut(&mut self.human_messages).insert(index, id);
+        if Self::is_human_message(payload.kind())
+            && let Err(index) = self.human_messages.binary_search(&id)
+        {
+            Arc::make_mut(&mut self.human_messages).insert(index, id.clone());
+        }
+        if let Err(index) = self.user_inputs.binary_search(&id) {
+            Arc::make_mut(&mut self.user_inputs).insert(index, id);
         }
     }
 
-    fn remove_human_message(&mut self, id: &RowId) {
-        if let Ok(index) = self.human_messages.binary_search(id) {
-            Arc::make_mut(&mut self.human_messages).remove(index);
+    fn remove_user_input(&mut self, id: &RowId) {
+        for ids in [&mut self.human_messages, &mut self.user_inputs] {
+            if let Ok(index) = ids.binary_search(id) {
+                Arc::make_mut(ids).remove(index);
+            }
         }
     }
 
@@ -469,9 +483,10 @@ impl Transcript {
         committed_event_id(&self.inference_end(start_row)?)
     }
 
-    /// Loaded human messages in transcript order, for navigation between turns.
-    pub fn human_message_ids(&self) -> &[RowId] {
-        &self.human_messages
+    /// Loaded human messages and commands in transcript order, for navigation
+    /// and input recall.
+    pub fn user_input_ids(&self) -> &[RowId] {
+        &self.user_inputs
     }
 
     pub fn row_payload(&self, id: &RowId) -> Option<RowPayload> {
@@ -628,15 +643,17 @@ impl Transcript {
             self.remove_display_row(&RowId::Pending(id.clone()));
         }
         if let Some(previous) = previous {
-            if Self::is_human_message(&previous.kind) && !Self::is_human_message(&pending.kind) {
-                self.remove_human_message(&RowId::Pending(id.clone()));
+            if Self::is_human_message(&previous.kind) && !Self::is_human_message(&pending.kind)
+                || Self::is_user_input(&previous.kind) && !Self::is_user_input(&pending.kind)
+            {
+                self.remove_user_input(&RowId::Pending(id.clone()));
             }
             self.remove_tool_result(&RowPayload::Pending(previous));
         }
         self.pending.insert(id.clone(), pending);
         let payload = RowPayload::Pending(self.pending[&id].clone());
         self.index_display_row(&payload);
-        self.index_human_message(&payload);
+        self.index_user_input(&payload);
         self.index_tool_result(payload);
     }
 
@@ -673,7 +690,7 @@ impl Transcript {
             .collect();
         for payload in previous {
             self.remove_display_row(&payload.id());
-            self.remove_human_message(&payload.id());
+            self.remove_user_input(&payload.id());
             self.remove_tool_result(&payload);
         }
         self.pending.clear();
@@ -681,7 +698,7 @@ impl Transcript {
 
     fn remove_pending(&mut self, id: &PendingEventId) {
         self.remove_display_row(&RowId::Pending(id.clone()));
-        self.remove_human_message(&RowId::Pending(id.clone()));
+        self.remove_user_input(&RowId::Pending(id.clone()));
         if let Some(previous) = self.pending.remove(id) {
             self.remove_tool_result(&RowPayload::Pending(previous));
         }
@@ -862,6 +879,8 @@ impl Transcript {
                 }
             }
             StreamMessage::ResyncRequired => self.needs_resync = true,
+            // The message board is kept by `Board`, not by transcripts.
+            StreamMessage::BoardPosted { .. } => {}
         }
     }
     pub fn rows(&self) -> Vec<TranscriptRow> {
@@ -1298,7 +1317,7 @@ mod tests {
     }
 
     #[test]
-    fn human_message_index_tracks_pending_revisions_commits_and_late_history() {
+    fn user_input_index_tracks_pending_revisions_commits_and_late_history() {
         let human = |text: &str| EventType::Message(Message::text(MessageType::Human, text));
         let mut transcript = Transcript::new(SessionId(1), Some(AgentId(2)));
         let mut committed = event(5);
@@ -1317,7 +1336,7 @@ mod tests {
             pending: provisional.clone(),
         });
         assert_eq!(
-            transcript.human_message_ids(),
+            transcript.user_input_ids(),
             [RowId::Committed(5), RowId::Pending("p".into())]
         );
 
@@ -1337,7 +1356,7 @@ mod tests {
         transcript.apply(StreamMessage::Upsert {
             pending: provisional.clone(),
         });
-        assert_eq!(transcript.human_message_ids(), [RowId::Committed(5)]);
+        assert_eq!(transcript.user_input_ids(), [RowId::Committed(5)]);
 
         provisional.revision = 4;
         provisional.kind = human("third");
@@ -1352,15 +1371,27 @@ mod tests {
         });
         let mut older = event(1);
         older.event.kind = human("first");
-        transcript.merge_history(page(vec![older]));
+        let mut command = event(2);
+        command.event.kind = EventType::Command(psa::api::events::CommandRecord {
+            name: "compact".into(),
+            args: String::new(),
+            outcome: psa::api::CommandOutcome::Succeeded,
+            output: None,
+        });
+        transcript.merge_history(page(vec![older, command]));
         // The history page's own provisional row is not part of a late merge.
         assert_eq!(
-            transcript.human_message_ids(),
+            transcript.user_input_ids(),
             [
                 RowId::Committed(1),
+                RowId::Committed(2),
                 RowId::Committed(5),
                 RowId::Committed(7)
             ]
+        );
+        assert!(
+            !transcript.human_messages.contains(&RowId::Committed(2)),
+            "commands do not bound turns"
         );
         let first = transcript.row_payload(&RowId::Committed(1)).unwrap();
         assert!(

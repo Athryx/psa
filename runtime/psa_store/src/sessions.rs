@@ -371,6 +371,15 @@ impl WriteCursor {
             .await?;
         }
 
+        super::board::copy_board_posts(
+            &mut savepoint,
+            source,
+            child_id,
+            position,
+            &copied_agent_ids,
+        )
+        .await?;
+
         let session = get_session(&mut savepoint, child_id).await?;
 
         savepoint.commit().await?;

@@ -62,6 +62,7 @@ bundles = [
     { FileTools = { read_only = false } },
     "Bash",
     "Subagents",
+    "DirectMessages",
     { Goal = { interactive_only = true } },
     { Compaction = {} },
 ]
@@ -166,6 +167,7 @@ bundles = [
     { FileTools = { read_only = false } },
     "Bash",
     "Subagents",
+    "DirectMessages",
     "StopWithoutTools",
 ]
 
@@ -205,15 +207,18 @@ bundles are written as a string (`"Bash"`); bundles with fields as a table
 (`{ Goal = { interactive_only = true } }`).
 
 - `Startup { base_prompt = true, project_context = true, cwd = true, skills = true }` — on creation, starts a new root agent's context with its model and, with `base_prompt`, the base assistant instructions, and publishes the installed tools' definitions, then optionally loads project instructions from the working directory hierarchy (`project_context`), adds the session working directory (`cwd`), and loads the skill catalogue (`skills`). Forks keep their inherited startup and tool definitions but rerun the enabled optional context. Also follows session model updates unless the agent pins its own model. All flags default to true. Without it, an agent has no base context or tool definitions.
-- `StopWithoutTools` — stops after a response with no tool calls: the ordinary completion policy. At most one of `StopWithoutTools`, `Goal`, and `TypedResult` may be configured.
+- `StopWithoutTools` — stops after a response with no tool calls: the ordinary completion policy. At most one of `StopWithoutTools`, `Goal`, `TypedResult`, and `Review` may be configured.
 - `ExtraSystemPrompt { prompt }` — appends a system message with the given text when the agent is created, after `Startup`.
-- `FileTools { read_only = false }` — Read, plus Edit and Write unless `read_only = true`.
+- `FileTools { read_only = false, search = false }` — Read, plus Edit and Write unless `read_only = true`, plus the Ls, Grep, and Find search tools when `search = true`.
 - `Bash` — Bash, InteractBash, and CloseBash with shared process sessions.
 - `CodeMode` — CodeMode execution and reset tools.
 - `Goal { interactive_only = true }` — goal tools and goal-aware stopping; with `interactive_only` (default true), noninteractive agents get ordinary StopWithoutTools completion instead.
 - `AskQuestion { interactive_only = true }` — tool for requesting structured client input; skipped for noninteractive agents when `interactive_only` (default true).
-- `Subagents` — session-wide agent tools (create, send message, wait, list).
+- `Subagents` — session-wide agent tools (create, list, wait for messages).
+- `DirectMessages` — `send_message`, a private attributed message to another agent in the session.
+- `MessageBoard` — the session message board: `post_message` (optional `mentions`: agent names or `"everyone"`; mentioned agents receive the post as a message and wake if idle; `everyone` means every other agent with this bundle) and the CodeMode functions `board_messages(after=0, limit=200)`, which returns posts as dicts for filtering in Python, and `new_board_messages(limit=200)`, which returns other agents' posts this agent has not read with it yet and marks them read. Clients read the board with `GET /sessions/{id}/board`.
 - `TypedResult { schema, max_retries = 3 }` — schema-validated result recording and completion policy; `schema` is an object-root JSON Schema (required), `max_retries` is the correction retry budget.
+- `Review { model = "Global", prompt, max_rejections = 3 }` — completion policy in which a hidden reviewer agent decides when the agent is done. Each reply without tool calls is sent, with the agent's request, to a reviewer that has read-only file tools in the same working directory; approval settles the run with that reply, rejection returns the reviewer's feedback and the agent continues. `model` selects the reviewer's model and effort like a subagent model choice (`"Global"`, `"Parent"`, or `{ Fixed = { model = "provider/model", effort = { Fixed = "High" } } }`); `prompt` adds reviewer instructions; after `max_rejections` rejections in one run, the next interrupts the agent.
 - `Traces` — tools for listing psa sessions and exporting them as traces.
 - `DecisionModels { models = [], first_model_default = true }` — CodeMode functions for calling decision models. `models` lists the allowed models in order: `{ Fixed = "provider/model" }`, `"Global"` (the session's decision model, if set), or `"Pinned"` (every pinned decision model, in catalog order). It is resolved at each call; a repeated model keeps its first position. With `first_model_default`, a call that names no model uses the first allowed one; without it, calls must name one.
 - `Compaction { reserve_tokens = 16384, keep_recent_tokens = 20000, context_window }` — summarizes older context near the context window and handles the `Compact` command; `context_window` overrides the catalog value (optional).

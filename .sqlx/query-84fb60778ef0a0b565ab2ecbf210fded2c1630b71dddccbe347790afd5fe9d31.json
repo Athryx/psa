@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT session_id, post_id, sender_id, sender_name, everyone, mentions, content, created_at_us\n             FROM board_posts WHERE session_id = ? AND post_id > ?\n             ORDER BY post_id LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "session_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "board_posts",
+            "name": "session_id"
+          }
+        }
+      },
+      {
+        "name": "post_id",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "board_posts",
+            "name": "post_id"
+          }
+        }
+      },
+      {
+        "name": "sender_id",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "board_posts",
+            "name": "sender_id"
+          }
+        }
+      },
+      {
+        "name": "sender_name",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "board_posts",
+            "name": "sender_name"
+          }
+        }
+      },
+      {
+        "name": "everyone",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "board_posts",
+            "name": "everyone"
+          }
+        }
+      },
+      {
+        "name": "mentions",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "board_posts",
+            "name": "mentions"
+          }
+        }
+      },
+      {
+        "name": "content",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "board_posts",
+            "name": "content"
+          }
+        }
+      },
+      {
+        "name": "created_at_us",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "board_posts",
+            "name": "created_at_us"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "84fb60778ef0a0b565ab2ecbf210fded2c1630b71dddccbe347790afd5fe9d31"
+}

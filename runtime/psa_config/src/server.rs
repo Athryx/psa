@@ -41,7 +41,7 @@ effort = "High"
 # Fallback bundles for agent files and API registrations that omit them.
 # An explicit list, even an empty one, replaces these defaults.
 [agent_defaults]
-bundles = [{ Startup = {} }, { FileTools = { read_only = false } }, "Bash", "Subagents", { Goal = { interactive_only = true } }, "CodeMode", { Compaction = {} }]
+bundles = [{ Startup = {} }, { FileTools = { read_only = false } }, "Bash", "Subagents", "DirectMessages", { Goal = { interactive_only = true } }, "CodeMode", { Compaction = {} }]
 "#;
 
 /// Global agent files generated with a new configuration: a selectable default
@@ -292,7 +292,10 @@ mod agent_defaults_tests {
                     cwd: true,
                     skills: true,
                 },
-                BundleConfig::FileTools { read_only: false },
+                BundleConfig::FileTools {
+                    read_only: false,
+                    search: false,
+                },
                 BundleConfig::StopWithoutTools,
             ],
         }

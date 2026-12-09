@@ -13,7 +13,7 @@ ID substituted for `42`:
 ```json
 {
   "name": "worker",
-  "bundles": [{"FileTools": {"read_only": false}}, "Bash", "Subagents"],
+  "bundles": [{"FileTools": {"read_only": false}}, "Bash", "Subagents", "DirectMessages"],
   "hooks": {
     "agent_create": ["DefaultStartup", "ToolDefinitions", {"ExtraSystemPrompt": {"prompt": "Complete the assigned task and report to your parent."}}],
     "after_request": ["StopWithoutTools"]
@@ -24,7 +24,7 @@ ID substituted for `42`:
 ```json
 {
   "name": "coordinator",
-  "bundles": [{"FileTools": {"read_only": false}}, "Bash", {"Goal": {"interactive_only": true}}, "Subagents"],
+  "bundles": [{"FileTools": {"read_only": false}}, "Bash", {"Goal": {"interactive_only": true}}, "Subagents", "DirectMessages"],
   "permitted_subagents": [42],
   "hooks": {
     "agent_create": ["DefaultStartup", "ToolDefinitions"],
@@ -86,7 +86,7 @@ a blocked goal stays retained and paused, even though the current run settles.
 Failure/cancellation does not synthesize results; a result save already accepted
 by the database can still complete despite cancellation.
 
-Goal, ordinary `StopWithoutTools`, and `TypedResult` are mutually incompatible
+Goal, ordinary `StopWithoutTools`, `TypedResult`, and `Review` are mutually incompatible
 completion modes. Do not retain `StopWithoutTools` with Goal, including through
 server defaults: an explicit `after_request: []` disables inherited completion
 hooks while the bundle supplies its own. See [durable results](AGENT_RESULTS.md)
@@ -116,6 +116,55 @@ with an ordinary text Result. Deliver goal commands with `CommandDelivery::Steer
 a queued command waits until the agent stops running, which a running goal does
 not do on its own. A rejected change, such as resuming a goal that is not
 blocked, returns `Failed` with the reason and saves nothing.
+
+## Reviewed completion
+
+`Review` is a completion mode of its own, used instead of Goal or
+`StopWithoutTools`: rather than the agent declaring itself done, a reviewer agent
+decides. It has no tools of its own on the reviewed agent.
+
+```json
+{"Review": {
+  "model": {"Fixed": {"model": "openrouter/vendor/model", "effort": {"Fixed": "High"}}},
+  "prompt": "The work is done only when `cargo test` passes.",
+  "max_rejections": 3
+}}
+```
+
+Every field is optional: `model` defaults to `"Global"` (the session's model and
+effort), `prompt` to none, and `max_rejections` to three. `model` is a
+`ModelSelection`, as for subagents: `"Global"`, `"Parent"` (the reviewed agent's
+model policy), or `Fixed` with an effort of `{"Fixed": ...}`, `"Parent"`, or
+`"Global"`.
+
+Each time the agent replies without tool calls (including at a token limit), the
+hook starts a hidden, noninteractive reviewer agent in the same session, so it
+works in the same directory on the same probe. The reviewer's definition is
+internal (`_internal_review`, one per resolved model) and installs:
+
+- `Startup` without the base prompt, with project context and working directory;
+- an `ExtraSystemPrompt` saying it is a reviewer agent that must verify the work
+  independently with read-only tools, followed by the configured `prompt`;
+- `FileTools { read_only: true, search: true }`: `read`, `ls`, `grep`, and `find`;
+- `TypedResult` with the verdict schema `{verdict: "approved" | "rejected",
+  feedback: string}`, recorded through `record_result`.
+
+Its first message holds the request (the human and agent messages since the
+agent's last Result), the agent's final reply, and the feedback of earlier
+rejections in this run. Reviewer agents are named `_internal_<agent>_review<n>`.
+
+- Approval saves the reply as the run's text Result and settles the agent Idle.
+- Rejection adds a `Review rejected` harness message carrying the feedback, and the
+  agent keeps working; its next reply without tool calls is reviewed again.
+- After `max_rejections` rejections in one run, the next rejection interrupts the
+  agent, with the last feedback in the reason and no Result. Zero interrupts at the
+  first rejection. Counts reset when a new run starts, not on steering.
+- A review that cannot finish (the reviewer fails or records no valid verdict)
+  interrupts the agent with the reason. Interrupting the agent stops its reviewer.
+
+Each review is saved as a `psa.review` diagnostic log, excluded from model
+history, so a restarted worker neither reviews the same reply twice nor forgets
+earlier rejections.
 
 ## Subagent tools and core ancestry
 

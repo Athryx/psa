@@ -72,6 +72,11 @@ pub fn result_recorded() -> Vec<ContentBlock> {
     text("Result recorded.")
 }
 
+/// Sent by `/resume` to each interrupted agent.
+pub fn resume_after_interrupt() -> Vec<ContentBlock> {
+    text("You were interrupted. Continue working.")
+}
+
 pub fn tool_interrupted() -> Vec<ContentBlock> {
     text("Tool execution was interrupted; its outcome is unknown and it may have had side effects.")
 }

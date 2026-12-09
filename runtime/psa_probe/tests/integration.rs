@@ -365,7 +365,7 @@ async fn startup_reads_remote_skill_metadata_from_configured_references() {
                     cwd: true,
                     skills: true,
                 },
-                psa::api::BundleConfig::FileTools { read_only: true },
+                psa::api::BundleConfig::FileTools { read_only: true, search: false },
             ],
             models: vec![psa::api::ModelSelection::Global],
             first_model_default: true,

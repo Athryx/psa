@@ -70,3 +70,34 @@ async fn info_breaks_down_tokens_like_the_desktop() {
         assert!(text.contains(expected), "{expected}:\n{text}");
     }
 }
+
+#[test]
+fn board_lists_posts_newest_first_with_indented_text() {
+    let mut board = client_shared::Board::default();
+    assert_eq!(describe_board(&board), ["Loading…"]);
+    board.loaded = true;
+    assert_eq!(describe_board(&board), ["No posts yet."]);
+
+    let post = |id: u64, content: &str| psa::api::BoardPost {
+        session_id: psa::api::SessionId(1),
+        id,
+        sender: psa::api::AgentId(2),
+        sender_name: "worker".into(),
+        everyone: false,
+        mentions: vec!["reviewer".into()],
+        content: content.into(),
+        timestamp: time::OffsetDateTime::UNIX_EPOCH,
+    };
+    board.merge_posts([post(1, "first"), post(2, "second\nline")]);
+    assert_eq!(
+        describe_board(&board),
+        [
+            "#2 worker → @reviewer · 1970-01-01 00:00",
+            "  second",
+            "  line",
+            "",
+            "#1 worker → @reviewer · 1970-01-01 00:00",
+            "  first",
+        ]
+    );
+}

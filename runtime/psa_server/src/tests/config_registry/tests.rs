@@ -10,7 +10,10 @@ fn configured_defaults() -> AgentDefaults {
                 cwd: false,
                 skills: true,
             },
-            BundleConfig::FileTools { read_only: true },
+            BundleConfig::FileTools {
+                read_only: true,
+                search: false,
+            },
             BundleConfig::StopWithoutTools,
         ],
     }

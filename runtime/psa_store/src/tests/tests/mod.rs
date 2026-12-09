@@ -11,6 +11,7 @@ use psa::api::{AgentState, ToolId};
 use sqlx::SqlSafeStr;
 use std::time::Duration;
 
+mod board;
 mod codemode_definition;
 mod codemode_snapshots;
 mod cursor;

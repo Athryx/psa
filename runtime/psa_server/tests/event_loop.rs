@@ -12,6 +12,8 @@ mod library_features;
 mod model_choices;
 #[path = "event_loop/results.rs"]
 mod result_features;
+#[path = "event_loop/review.rs"]
+mod review_features;
 mod support;
 use axum::{
     Json, Router,
@@ -255,7 +257,10 @@ impl Harness {
         let mut default = agent_config("default");
         default.bundles = vec![
             startup(),
-            psa::api::BundleConfig::FileTools { read_only: true },
+            psa::api::BundleConfig::FileTools {
+                read_only: true,
+                search: false,
+            },
             psa::api::BundleConfig::StopWithoutTools,
         ];
         client.upsert_agent_configs(&[default]).await.unwrap();
@@ -299,10 +304,14 @@ impl Harness {
             })
             .await
             .unwrap();
-        let agent = self
-            .client
+        let agent = self.create_agent_in(session.id).await;
+        (session, agent)
+    }
+
+    async fn create_agent_in(&self, session: wire::SessionId) -> wire::Agent {
+        self.client
             .create_agent(
-                session.id,
+                session,
                 &wire::CreateAgent {
                     model: None,
                     subagent_parent_id: None,
@@ -313,8 +322,7 @@ impl Harness {
                 },
             )
             .await
-            .unwrap();
-        (session, agent)
+            .unwrap()
     }
 
     async fn wait_stopped(&self, session: wire::SessionId) {
@@ -618,7 +626,10 @@ async fn config_routes_preserve_snapshots_and_explicit_bundle_configuration() {
     request.description = "An HTTP snapshot fixture".into();
     request.selectable = true;
     request.bundles = vec![
-        psa::api::BundleConfig::FileTools { read_only: true },
+        psa::api::BundleConfig::FileTools {
+            read_only: true,
+            search: false,
+        },
         psa::api::BundleConfig::ExtraSystemPrompt {
             prompt: "Review carefully.".into(),
         },
@@ -682,7 +693,10 @@ async fn config_routes_preserve_snapshots_and_explicit_bundle_configuration() {
             prompt: "Updated prompt.".into(),
         },
         startup(),
-        psa::api::BundleConfig::FileTools { read_only: true },
+        psa::api::BundleConfig::FileTools {
+            read_only: true,
+            search: false,
+        },
     ];
     harness.upsert_config(replacement.clone()).await;
     let updated = harness
@@ -1029,7 +1043,10 @@ async fn startup_bundle_orders_offline_context_hooks() {
         ),
     ] {
         // Startup creation hooks run first even when listed after other bundles.
-        let mut bundles = vec![psa::api::BundleConfig::FileTools { read_only: true }];
+        let mut bundles = vec![psa::api::BundleConfig::FileTools {
+            read_only: true,
+            search: false,
+        }];
         bundles.extend(startup);
         let definition = harness
             .upsert_config(wire::AgentConfig {
@@ -1313,6 +1330,56 @@ async fn non_retryable_provider_errors_interrupt_without_retrying() {
         AgentState::Interrupted
     );
     assert!(harness.requests.try_recv().is_err());
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn resume_session_continues_only_interrupted_agents_with_a_harness_message() {
+    let mut harness = Harness::start(vec![Script::Status(400), Script::Text, Script::Text]).await;
+    let (session, interrupted) = harness.create_agent().await;
+    harness
+        .client
+        .submit_request(session.id, interrupted.id, &message(MessageDelivery::Queue))
+        .await
+        .unwrap();
+    harness.requests.recv().await.unwrap();
+    harness.wait_stopped(session.id).await;
+
+    let idle = harness.create_agent_in(session.id).await;
+    harness
+        .client
+        .submit_request(session.id, idle.id, &message(MessageDelivery::Queue))
+        .await
+        .unwrap();
+    harness.requests.recv().await.unwrap();
+    harness.wait_stopped(session.id).await;
+
+    let resumed = harness.client.resume_session(session.id).await.unwrap();
+    assert_eq!(resumed.agents, vec![interrupted.id]);
+    harness.requests.recv().await.unwrap();
+    harness.wait_stopped(session.id).await;
+    for agent in [interrupted.id, idle.id] {
+        let agent = harness.client.get_agent(session.id, agent).await.unwrap();
+        assert_eq!(agent.state, AgentState::Idle);
+    }
+    assert!(harness.requests.try_recv().is_err());
+
+    let mut cursor = harness.db.read().await.unwrap();
+    let events = cursor.load_all_events(interrupted.id).await.unwrap();
+    let resume = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            EventType::Message(message) if message.message_type == MessageType::Harness => {
+                Some(message)
+            }
+            _ => None,
+        })
+        .expect("harness resume message");
+    assert_eq!(resume.description.as_deref(), Some("Resumed"));
+    cursor.close().await.unwrap();
+
+    let again = harness.client.resume_session(session.id).await.unwrap();
+    assert!(again.agents.is_empty());
     harness.close().await;
 }
 

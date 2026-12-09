@@ -78,7 +78,10 @@ async fn bundle_order_and_empty_component_configuration_are_preserved() {
 
     let mut definition = definition();
     definition.bundles = vec![
-        BundleConfig::FileTools { read_only: false },
+        BundleConfig::FileTools {
+            read_only: false,
+            search: false,
+        },
         BundleConfig::StopWithoutTools,
     ];
     let mut components = crate::bundles::BuiltinComponents::default()
@@ -277,18 +280,20 @@ async fn ask_question_installation_respects_interactive_only_for_both_agent_mode
 #[tokio::test]
 async fn file_tools_read_only_selects_only_the_read_capability() {
     let (agent, session) = snapshots();
-    for read_only in [false, true] {
+    for (read_only, search) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut definition = definition();
-        definition.bundles = vec![BundleConfig::FileTools { read_only }];
+        definition.bundles = vec![BundleConfig::FileTools { read_only, search }];
         let mut installed = crate::bundles::BuiltinComponents::default()
             .install_bundles(&definition, &agent, &session, None)
             .await
             .unwrap();
-        let expected = if read_only {
-            vec![ToolId::Read]
-        } else {
-            vec![ToolId::Read, ToolId::Edit, ToolId::Write]
-        };
+        let mut expected = vec![ToolId::Read];
+        if search {
+            expected.extend([ToolId::Ls, ToolId::Grep, ToolId::Find]);
+        }
+        if !read_only {
+            expected.extend([ToolId::Edit, ToolId::Write]);
+        }
         assert_eq!(
             installed
                 .tools
@@ -306,8 +311,14 @@ async fn duplicate_bundle_ids_are_rejected_even_with_different_payloads() {
     let (agent, session) = snapshots();
     let mut definition = definition();
     definition.bundles = vec![
-        BundleConfig::FileTools { read_only: false },
-        BundleConfig::FileTools { read_only: true },
+        BundleConfig::FileTools {
+            read_only: false,
+            search: false,
+        },
+        BundleConfig::FileTools {
+            read_only: true,
+            search: false,
+        },
     ];
     let error = crate::bundles::BuiltinComponents::default()
         .install_bundles(&definition, &agent, &session, None)
@@ -633,7 +644,10 @@ async fn describe_attributes_components_to_their_bundles_in_order() {
             cwd: false,
             skills: false,
         },
-        BundleConfig::FileTools { read_only: true },
+        BundleConfig::FileTools {
+            read_only: true,
+            search: false,
+        },
         BundleConfig::Compaction {
             reserve_tokens: 1,
             keep_recent_tokens: 1,

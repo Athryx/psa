@@ -33,6 +33,9 @@ nothing.
 /sessions/{id}
 - create session
 - fork session
+- resume every interrupted agent (`POST .../resume`, `Client::resume_session`):
+  each gets a short harness message telling it to continue; returns the
+  resumed agent IDs in `ResumedAgents`
 - update session
 - view session
 - list sessions
@@ -41,6 +44,17 @@ nothing.
 - query events in a range
   - optional flag to include non persisted events
   - `Accept: text/event-stream` for SSE; `Accept: application/json` for JSON
+
+/sessions/{id}/board
+- list message board posts (`GET .../board?after=0&limit=200`,
+  `Client::list_board_posts`): `Vec<BoardPost>` oldest first, with IDs greater
+  than `after`; `limit` is 1 to 1000 and defaults to 200. Agents with the
+  MessageBoard bundle post here; forks copy posts made up to their fork point
+  and keep their numbers.
+- new posts are published live as `StreamMessage::BoardPosted { post }` on the
+  session's event streams (whole-session and per-agent; not results-only
+  streams). They are not replayed, so load the board after subscribing and
+  merge by post ID.
 
 /sessions/{id}/agents/{id}
 - create agent
@@ -259,7 +273,8 @@ permission boundary. Extra system text comes only from explicitly configured
 `bundles` is an ordered list of `BundleConfig` values, defaulting to `[]` in both
 requests and responses.
 `{"FileTools":{"read_only":false}}` installs Read, Edit, and Write in that order;
-true installs only Read. The flag defaults to false inside the required payload;
+true installs only Read. `"search": true` adds Ls, Grep, and Find after Read. Both
+flags default to false inside the required payload;
 bare `"FileTools"` is invalid. TOML uses `{ FileTools = { read_only = true } }`. `Bash` installs `Bash`, `InteractBash`, and `CloseBash`.
 `{"Goal":{"interactive_only":true}}` installs goal tools and stopping policy;
 `{"AskQuestion":{"interactive_only":true}}` installs only `ask_question`, with no
@@ -270,8 +285,9 @@ the bundle on noninteractive agents, including Goal persistence and continuation
 Generated server defaults include Goal with `interactive_only = true`, not AskQuestion.
 TOML uses `{ Goal = { interactive_only = true } }` or
 `{ AskQuestion = { interactive_only = true } }` in the bundle list.
-`Subagents` installs group tools with
-session-shared coordination resources. See `../docs/GOALS_AND_SUBAGENTS.md` for
+`Subagents` installs `create_agent`, `list_agents`, and `wait_message`, and
+`DirectMessages` installs `send_message`; both use the session-shared messaging
+coordinator. See `../docs/GOALS_AND_SUBAGENTS.md` for
 configuration, fixed limits, and persistence/fork behavior. For example:
 
 ```json
@@ -284,7 +300,7 @@ IDs, tool IDs, or tool names across bundles are rejected at component
 installation, not normalized or silently deduplicated. The session manager keeps
 installed owners/components by agent ID across idle worker retirement and worker
 failures. Forked agents have independent owners. Installed tool/hook instances
-stay agent-local; Subagents shares only its coordinator resources within a
+stay agent-local; the messaging bundles share only their coordinator within a
 session. Shutdown interrupts workers and closes query/session-shared services,
 then waits for workers and cleans retained agent bundles in reverse installation
 order with timeouts and error reporting. Probe connections
@@ -297,7 +313,8 @@ Supported tool IDs are `Read`, `Edit`, `Write`, `Bash`, `InteractBash`,
 `ListAgents`, `AskQuestion`, and `RecordResult`. All tools require their corresponding
 bundles; configuring them as standalone tools is rejected. See `../docs/BASH_TOOLS.md` for names, waits, logs,
 and environment behavior. Use `{"FileTools":{"read_only":false}}` for full file
-operations or `{"FileTools":{"read_only":true}}` for Read alone. Native file
+operations or `{"FileTools":{"read_only":true}}` for Read alone, adding
+`"search":true` for Ls, Grep, and Find. Native file
 tools operate on the session probe and port Pi's model-facing prompts and
 text/image results; they do not add Pi's UI/programmatic result metadata.
 `Read` uses Pi's line/byte head truncation and default image limits. See
@@ -503,7 +520,9 @@ completion artifact, excluded from model history. Completion policies produce
 at most one per run. Failure/cancellation does not synthesize one; a database
 save already accepted can still finish after cancellation. Completion modes are
 the ordinary `StopWithoutTools` bundle (text), Goal (text only once inactive), or
-`TypedResult { schema: ToolSchema, max_retries }` (JSON). They are mutually
+`TypedResult { schema: ToolSchema, max_retries }` (JSON), or
+`Review { model, prompt, max_rejections }` (text, once a hidden reviewer agent
+approves; rejections continue the run with the reviewer's feedback). They are mutually
 incompatible, including inherited default bundles. No policy is allowed, but provides
 no automatic completion or Result. Interactive-only Goal falls back to
 `StopWithoutTools` on noninteractive agents. Token-limited ordinary text can complete; running Goal continuation never

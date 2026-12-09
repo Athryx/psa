@@ -100,6 +100,15 @@ impl<K: Eq + Hash + Clone> DraftStore<K> {
         previous
     }
 
+    /// Replace the text with an input history entry.
+    pub(crate) fn insert_recalled(&mut self, key: K, text: String) {
+        self.insert(key.clone(), text);
+        let metadata = self.metadata.get_mut(&key);
+        if let Some(mutation) = metadata.and_then(|meta| meta.mutation.as_mut()) {
+            mutation.recalled = true;
+        }
+    }
+
     pub(crate) fn remove(&mut self, key: &K) -> Option<String> {
         let previous = self.values.remove(key);
         self.replace(key.clone(), String::new());
@@ -116,6 +125,7 @@ impl<K: Eq + Hash + Clone> DraftStore<K> {
             text,
             selection: None,
             focus: false,
+            recalled: false,
         });
     }
 

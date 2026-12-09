@@ -137,9 +137,9 @@ macro are unchanged.
   `"bundles": [{"FileTools":{"read_only":false}}, "Bash"]`.
   `Bash` is a unit bundle installing the bash tools. `CodeMode` installs a sequential
   Python REPL tool using its own bundle-owned Monty runtime.
-  `FileTools { read_only }` requires a payload: false or omission inside that
-  payload installs Read, Edit, and Write;
-  true installs only Read. Bare `"FileTools"` is invalid. TOML uses
+  `FileTools { read_only, search }` requires a payload: false or omission of
+  `read_only` inside that payload installs Read, Edit, and Write;
+  true installs only Read. `search = true` adds Ls, Grep, and Find. Bare `"FileTools"` is invalid. TOML uses
   `{ FileTools = { read_only = true } }` in the bundle array.
   `Bash` installs Bash, InteractBash, and CloseBash. All tools require bundles;
   there is no explicit tool list on definitions, configs, or defaults.
@@ -155,7 +155,9 @@ macro are unchanged.
   Generated defaults include Goal with interactive_only = true, not AskQuestion.
   This installation gate never restricts the
   low-level `query_client` API, which any agent can use, including offline probes.
-  `Subagents` adds session-wide tools using session-shared resources. These
+  `Subagents` (create/list/wait), `DirectMessages` (send_message), and
+  `MessageBoard` (post_message, board_messages) add session-wide tools using
+  the session-shared messaging coordinator. These
   component tool IDs also require their corresponding bundle.
   Unit configuration variants serialize as strings; variants with construction
   arguments carry typed payloads. Definitions, defaults, and TOML use only
@@ -174,7 +176,10 @@ macro are unchanged.
   result, without a wrapper. Do not generate a separate fixed schema for it.
   Valid data atomically saves Result and Idle; acknowledgment is only
   `Result recorded.`. Invalid data yields an error, never a Result.
-  TypedResult, Goal, and ordinary StopWithoutTools are incompatible completion
+  `Review { model, prompt, max_rejections }` installs an after-request hook in
+  which a hidden reviewer agent approves completion (see
+  `docs/GOALS_AND_SUBAGENTS.md`).
+  TypedResult, Goal, Review, and ordinary StopWithoutTools are incompatible completion
   modes, including inherited defaults; an explicit bundle list replaces the
   defaults, so it must not also select StopWithoutTools.
   At most one policy may be configured; none is allowed but provides no automatic
@@ -336,6 +341,12 @@ to reach around their ownership or lifecycle rules.
   public events are published and returned. The worker separately persists
   returned `ToolOutput` as the tool result and atomically attaches its private
   events; do NOT duplicate that response as an auxiliary event.
+- `stage_private_event(PrivateEvent)` lets a nested invocation, such as a CodeMode
+  function, attach a private event to the enclosing tool call's result. Staged
+  events are shared with `child_invocation()` contexts, one per kind (the latest
+  replaces earlier ones), and `staged_private_event(kind)` reads one back. The
+  worker adds them to the tool's output only if the tool returns; a tool's own
+  event of the same kind wins. Hook contexts cannot stage.
   Durable `EventType::Result` completion artifacts are separate metadata excluded
   from model history, not ordinary tool responses. Never synthesize one merely
   because a run failed/cancelled, or duplicate a completion within a run.

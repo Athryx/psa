@@ -36,7 +36,10 @@ pub async fn create_agent_definition(cursor: &mut WriteCursor) -> AgentDefinitio
                     cwd: false,
                     skills: false,
                 },
-                BundleConfig::FileTools { read_only: true },
+                BundleConfig::FileTools {
+                    read_only: true,
+                    search: false,
+                },
                 BundleConfig::StopWithoutTools,
             ],
             ..Default::default()

@@ -49,7 +49,11 @@ a bounded viewport independent of loaded history, while raw `EventType` preserve
 unsupported content for safe fallbacks. Tool correlation uses agent plus call ID,
 including incomplete/orphan history.
 
-The transcript also indexes user messages (`human_message_ids`), inference
+`InputHistory` recalls composer inputs from the transcript's recorded messages
+and commands; nothing is persisted by the client. When recall passes the loaded
+transcript it asks for older pages, which it keeps itself rather than merging.
+
+The transcript also indexes user messages and commands (`user_input_ids`), inference
 starts and ends, and `NewContext` markers. `turn_number` counts a model turn,
 by its inference start, from the user's preceding message; it is marked
 inexact while older history is unloaded and no user message bounds the count.

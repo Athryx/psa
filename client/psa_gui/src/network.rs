@@ -692,6 +692,49 @@ pub async fn reload_config(mut ui: Signal<Ui>) -> CommandEnd {
     }
 }
 
+/// Load every post of a session's board. The board is tracked before the
+/// request, so posts streamed while it loads are kept.
+pub async fn load_board(mut ui: Signal<Ui>, session: SessionId) {
+    let generation = ui.peek().generation;
+    ui.write().boards.entry(session).or_default();
+    let result = match client(ui) {
+        Ok(api) => client_shared::load_board_posts(&api, session).await,
+        Err(error) => Err(error),
+    };
+    if ui.peek().generation != generation {
+        return;
+    }
+    let mut state = ui.write();
+    match result {
+        Ok(posts) => {
+            if let Some(board) = state.boards.get_mut(&session) {
+                board.merge_posts(posts);
+                board.loaded = true;
+            }
+        }
+        Err(error) => state.error = Some(format!("Unable to load the message board: {error}")),
+    }
+}
+
+/// `/resume`: restarts every interrupted agent in the session.
+pub async fn resume_session(mut ui: Signal<Ui>, session: SessionId) {
+    let generation = ui.peek().generation;
+    let result = match client(ui) {
+        Ok(api) => api.resume_session(session).await,
+        Err(error) => Err(error),
+    };
+    if ui.peek().generation != generation {
+        return;
+    }
+    let mut state = ui.write();
+    match result {
+        Ok(resumed) => {
+            state.notice = Some(client_shared::describe_resumed(resumed.agents.len()));
+        }
+        Err(error) => state.error = Some(format!("Unable to resume agents: {error}")),
+    }
+}
+
 fn models_of_kind(state: &Ui, kind: ModelKind) -> &[ModelInfo] {
     match kind {
         ModelKind::Chat => &state.models,
@@ -1138,6 +1181,9 @@ fn has_message_destination(
                 && state.error.as_deref()
                     != Some(format!("Request {request_id}: {message}").as_str())
         }
+        StreamMessage::BoardPosted { post } => {
+            post.session_id == session_id && state.boards.contains_key(&session_id)
+        }
         _ => false,
     };
     metadata_changes
@@ -1188,6 +1234,11 @@ fn apply_session_message(
             ..
         } if *failed_session == session_id => {
             state.error = Some(format!("Request {request_id}: {message}"))
+        }
+        StreamMessage::BoardPosted { post } if post.session_id == session_id => {
+            if let Some(board) = state.boards.get_mut(&session_id) {
+                board.merge_posts([post.clone()]);
+            }
         }
         _ => {}
     }
@@ -1547,6 +1598,53 @@ pub async fn older(mut ui: Signal<Ui>, target: TranscriptTarget) -> bool {
             false
         }
         _ => false,
+    }
+}
+
+/// Page back through the agent's events until an input to recall is found. The
+/// pages stay out of the transcript, so its view does not move.
+pub async fn load_older_input(
+    mut ui: Signal<Ui>,
+    target: TranscriptTarget,
+    mut before: u64,
+) -> Option<String> {
+    let generation = ui.peek().generation;
+    loop {
+        let query = EventsQuery {
+            span: EventSpan::Before(before),
+            limit: client_shared::INPUT_HISTORY_PAGE,
+            ..Default::default()
+        };
+        let result = match client(ui) {
+            Ok(api) => {
+                api.list_events(target.session_id, Some(target.agent_id), &query)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        if ui.peek().generation != generation {
+            return None;
+        }
+
+        let mut state = ui.write();
+        let page = match result {
+            Ok(page) => page,
+            Err(error) => {
+                if let Some(history) = state.input_histories.get_mut(&target) {
+                    history.cancel_request(before);
+                }
+                state.error = Some(format!("Unable to load earlier inputs: {error}"));
+                return None;
+            }
+        };
+        let transcript = state.transcripts.get(&target).cloned()?;
+        let current = state.drafts.get(&target).cloned().unwrap_or_default();
+        let history = state.input_histories.get_mut(&target)?;
+        match history.apply_older_page(before, page, &transcript, &current) {
+            client_shared::RecallStep::Show(text) => return Some(text),
+            client_shared::RecallStep::LoadBefore(next) => before = next,
+            client_shared::RecallStep::Unchanged => return None,
+        }
     }
 }
 
@@ -2130,6 +2228,9 @@ async fn submit_captured_root(
     }
 }
 
+#[cfg(test)]
+#[path = "tests/network/board_tests.rs"]
+mod board_tests;
 #[cfg(test)]
 #[path = "tests/network/performance_tests/mod.rs"]
 mod performance_tests;

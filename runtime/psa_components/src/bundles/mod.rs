@@ -13,6 +13,8 @@ pub mod goal;
 #[cfg(test)]
 #[path = "../tests/bundles/lifecycle_tests.rs"]
 mod lifecycle_tests;
+pub mod messaging;
+mod review;
 pub mod session;
 mod startup;
 mod stop_without_tools;
@@ -34,7 +36,9 @@ pub use decision_models::DecisionModelsBundle;
 pub use extra_system_prompt::ExtraSystemPromptBundle;
 pub use file_tools::FileToolsBundle;
 pub use goal::GoalBundle;
+pub use messaging::{DirectMessagesBundle, MessageBoardBundle};
 pub use psa::api::BundleConfig;
+pub use review::ReviewBundle;
 pub use startup::StartupBundle;
 pub use stop_without_tools::StopWithoutToolsBundle;
 pub use subagents::SubagentsBundle;

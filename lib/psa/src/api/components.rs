@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 /// Default number of result-correction retries for the TypedResult bundle.
 pub const DEFAULT_RESULT_RETRIES: u32 = 3;
 
+/// Default number of reviewer rejections before a Review agent is interrupted.
+pub const DEFAULT_REVIEW_REJECTIONS: u32 = 3;
+
 fn enabled() -> bool {
     true
 }
@@ -59,7 +62,7 @@ pub enum BundleConfig {
         skills: bool,
     },
     /// Stops after a response without tool calls. This is the ordinary completion
-    /// policy, incompatible with Goal and TypedResult.
+    /// policy, incompatible with Goal, TypedResult, and Review.
     StopWithoutTools,
     /// Appends a configured system message when a root agent is created, after
     /// startup. Forks inherit it with the rest of their context.
@@ -69,10 +72,14 @@ pub enum BundleConfig {
     },
     /// Installs file tools, optionally restricted to reading.
     FileTools {
-        /// When true, install only Read; when false, also install Edit and Write.
-        /// Defaults to false when omitted from the payload.
+        /// When true, install only the reading tools; when false, also install
+        /// Edit and Write. Defaults to false when omitted from the payload.
         #[serde(default)]
         read_only: bool,
+        /// When true, also install the Ls, Grep, and Find search tools.
+        /// Defaults to false when omitted from the payload, and is omitted when false.
+        #[serde(default, skip_serializing_if = "is_false")]
+        search: bool,
     },
     /// Installs Bash, InteractBash, and CloseBash with shared process sessions.
     Bash,
@@ -92,8 +99,13 @@ pub enum BundleConfig {
         #[serde(default = "default_interactive_only")]
         interactive_only: bool,
     },
-    /// Installs session-wide agent tools backed by ancestry and steering.
+    /// Installs tools for creating, listing, and waiting on agents in the session.
     Subagents,
+    /// Installs the tool for sending a private message to another agent in the session.
+    DirectMessages,
+    /// Installs the session message board: posting, with delivery to mentioned
+    /// agents, and CodeMode functions for reading posts.
+    MessageBoard,
     /// Installs schema-validated result recording and its completion policy.
     TypedResult {
         /// Object-root JSON Schema required for recorded result values.
@@ -102,6 +114,27 @@ pub enum BundleConfig {
         /// Maximum result-correction retries; defaults to three when omitted.
         #[serde(default = "default_result_retries")]
         max_retries: u32,
+    },
+    /// Completion policy in which a hidden reviewer agent decides whether the
+    /// agent is done. Each time the agent replies without tool calls, a reviewer
+    /// with read-only file tools in the same working directory receives the
+    /// agent's request and final reply and records an approval or rejection.
+    /// Approval settles the run with that reply as its text Result; rejection
+    /// returns the reviewer's feedback to the agent, which keeps working.
+    /// Incompatible with StopWithoutTools, Goal, and TypedResult.
+    Review {
+        /// Reviewer model and effort. `Parent` uses the reviewed agent's model
+        /// policy. Defaults to `Global`, the session's model.
+        #[serde(default = "default_review_model")]
+        model: crate::api::ModelSelection,
+        /// Extra reviewer instructions, such as acceptance criteria, appended to
+        /// its built-in reviewer system prompt. Defaults to none.
+        #[serde(default)]
+        prompt: Option<String>,
+        /// Rejections allowed in one run; the next interrupts the agent with the
+        /// reviewer's feedback as its reason. Defaults to three.
+        #[serde(default = "default_review_rejections")]
+        max_rejections: u32,
     },
     /// Installs tools for listing psa sessions and exporting them as traces.
     Traces,
@@ -152,7 +185,10 @@ impl BundleConfig {
             Self::Goal { .. } => BundleId::Goal,
             Self::AskQuestion { .. } => BundleId::AskQuestion,
             Self::Subagents => BundleId::Subagents,
+            Self::DirectMessages => BundleId::DirectMessages,
+            Self::MessageBoard => BundleId::MessageBoard,
             Self::TypedResult { .. } => BundleId::TypedResult,
+            Self::Review { .. } => BundleId::Review,
             Self::Compaction { .. } => BundleId::Compaction,
             Self::Traces => BundleId::Traces,
             Self::WebSearch { .. } => BundleId::WebSearch,
@@ -190,12 +226,24 @@ fn default_result_retries() -> u32 {
     DEFAULT_RESULT_RETRIES
 }
 
+fn default_review_model() -> crate::api::ModelSelection {
+    crate::api::ModelSelection::Global
+}
+
+fn default_review_rejections() -> u32 {
+    DEFAULT_REVIEW_REJECTIONS
+}
+
 /// Search service behind the WebSearch bundle.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum WebSearchBackend {
     /// Tavily (<https://tavily.com>), using the `tavily_api_key` secret.
     #[default]
     Tavily,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn default_interactive_only() -> bool {
@@ -212,7 +260,7 @@ pub enum BundleId {
     StopWithoutTools,
     /// Appends a configured system message on creation.
     ExtraSystemPrompt,
-    /// Installs Read and, unless read-only, Edit and Write.
+    /// Installs Read, optionally Ls, Grep, and Find, and, unless read-only, Edit and Write.
     FileTools,
     /// Installs the Bash, InteractBash, and CloseBash tools with shared sessions.
     Bash,
@@ -222,10 +270,16 @@ pub enum BundleId {
     Goal,
     /// Installs the tool for requesting structured client input.
     AskQuestion,
-    /// Installs session-wide agent tools backed by core ancestry and steering.
+    /// Installs tools for creating, listing, and waiting on agents in the session.
     Subagents,
+    /// Installs the tool for sending a private message to another agent.
+    DirectMessages,
+    /// Installs the session message board tools.
+    MessageBoard,
     /// Installs schema-validated result recording and its completion policy.
     TypedResult,
+    /// Installs the completion policy in which a reviewer agent approves completion.
+    Review,
     /// Installs automatic context compaction and the `Compact` command.
     Compaction,
     /// Installs session listing and trace export tools.
@@ -280,6 +334,14 @@ pub enum ToolId {
     WebSearch,
     /// Extracts the readable content of web pages.
     WebExtract,
+    /// Posts a message to the session's board, delivering it to mentioned agents.
+    PostMessage,
+    /// Lists a directory's entries.
+    Ls,
+    /// Searches file contents with ripgrep.
+    Grep,
+    /// Finds files by glob pattern with fd.
+    Find,
 }
 
 /// When an installed hook runs in an agent's lifecycle.
@@ -351,13 +413,15 @@ pub struct AgentComponents {
 #[derive(Debug, thiserror::Error)]
 pub enum CompletionConfigurationError {
     /// More than one distinct completion policy was selected, including defaults.
-    #[error("StopWithoutTools, Goal, and TypedResult completion modes are mutually exclusive")]
+    #[error(
+        "StopWithoutTools, Goal, TypedResult, and Review completion modes are mutually exclusive"
+    )]
     IncompatibleModes,
 }
 
 /// Validate completion-policy selection after applying server defaults.
 ///
-/// StopWithoutTools, Goal, and TypedResult are mutually incompatible, even when a
+/// StopWithoutTools, Goal, TypedResult, and Review are mutually incompatible, even when a
 /// bundle's installation policy could skip a particular agent. Duplicate bundles
 /// are rejected at installation, not here. The server
 /// additionally compiles TypedResult schemas when saving configs.
@@ -369,6 +433,7 @@ pub fn validate_completion_modes(
         BundleId::StopWithoutTools,
         BundleId::Goal,
         BundleId::TypedResult,
+        BundleId::Review,
     ]
     .into_iter()
     .filter(|mode| selects(*mode))
@@ -407,7 +472,10 @@ mod tests {
                 BundleId::ExtraSystemPrompt,
             ),
             (
-                BundleConfig::FileTools { read_only: false },
+                BundleConfig::FileTools {
+                    read_only: false,
+                    search: false,
+                },
                 BundleId::FileTools,
             ),
             (BundleConfig::Bash, BundleId::Bash),
@@ -425,6 +493,8 @@ mod tests {
                 BundleId::AskQuestion,
             ),
             (BundleConfig::Subagents, BundleId::Subagents),
+            (BundleConfig::DirectMessages, BundleId::DirectMessages),
+            (BundleConfig::MessageBoard, BundleId::MessageBoard),
             (BundleConfig::Traces, BundleId::Traces),
             (
                 BundleConfig::WebSearch {
@@ -525,13 +595,22 @@ mod tests {
     #[test]
     fn file_tools_payload_defaults_to_writable_and_roundtrips_both_flags() {
         let config: BundleConfig = serde_json::from_value(json!({"FileTools": {}})).unwrap();
-        assert_eq!(config, BundleConfig::FileTools { read_only: false });
+        assert_eq!(
+            config,
+            BundleConfig::FileTools {
+                read_only: false,
+                search: false
+            }
+        );
         assert_eq!(
             serde_json::to_value(config).unwrap(),
             json!({"FileTools": {"read_only": false}})
         );
         for read_only in [false, true] {
-            let config = BundleConfig::FileTools { read_only };
+            let config = BundleConfig::FileTools {
+                read_only,
+                search: false,
+            };
             assert_eq!(config.id(), BundleId::FileTools);
             let wire = json!({"FileTools": {"read_only": read_only}});
             assert_eq!(serde_json::to_value(&config).unwrap(), wire);
@@ -554,6 +633,36 @@ mod tests {
                 "{invalid}"
             );
         }
+    }
+
+    #[test]
+    fn file_tools_search_flag_is_optional_and_omitted_when_false() {
+        let config: BundleConfig =
+            serde_json::from_value(json!({"FileTools": {"read_only": true, "search": true}}))
+                .unwrap();
+        assert_eq!(
+            config,
+            BundleConfig::FileTools {
+                read_only: true,
+                search: true,
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&config).unwrap(),
+            json!({"FileTools": {"read_only": true, "search": true}})
+        );
+        let config = BundleConfig::FileTools {
+            read_only: true,
+            search: false,
+        };
+        assert_eq!(
+            serde_json::to_value(&config).unwrap(),
+            json!({"FileTools": {"read_only": true}})
+        );
+        assert!(
+            serde_json::from_value::<BundleConfig>(json!({"FileTools": {"search": "yes"}}))
+                .is_err()
+        );
     }
 
     #[test]
@@ -869,6 +978,68 @@ mod tests {
         assert!(validate_completion_modes(&[goal.clone(), ordinary.clone()]).is_err());
         assert!(validate_completion_modes(&[typed(), ordinary]).is_err());
         assert!(validate_completion_modes(&[goal, typed()]).is_err());
+    }
+
+    fn review() -> BundleConfig {
+        BundleConfig::Review {
+            model: crate::api::ModelSelection::Global,
+            prompt: None,
+            max_rejections: DEFAULT_REVIEW_REJECTIONS,
+        }
+    }
+
+    #[test]
+    fn review_is_an_exclusive_completion_mode() {
+        assert!(validate_completion_modes(&[review()]).is_ok());
+        for other in [
+            BundleConfig::StopWithoutTools,
+            BundleConfig::Goal {
+                interactive_only: false,
+            },
+            typed(),
+        ] {
+            assert!(validate_completion_modes(&[review(), other]).is_err());
+        }
+    }
+
+    #[test]
+    fn review_payload_defaults_and_roundtrips_model_and_effort() {
+        let config: BundleConfig = serde_json::from_value(json!({"Review": {}})).unwrap();
+        assert_eq!(config, review());
+        assert_eq!(config.id(), BundleId::Review);
+
+        let wire = json!({"Review": {
+            "model": {"Fixed": {"model": "openrouter/vendor/model", "effort": {"Fixed": "High"}}},
+            "prompt": "Run the tests.",
+            "max_rejections": 5
+        }});
+        let config: BundleConfig = serde_json::from_value(wire.clone()).unwrap();
+        let BundleConfig::Review {
+            model: crate::api::ModelSelection::Fixed { effort, .. },
+            prompt,
+            max_rejections,
+        } = &config
+        else {
+            panic!("expected a fixed reviewer model: {config:?}");
+        };
+        assert_eq!(
+            *effort,
+            crate::api::EffortSelection::Fixed(llm_api::providers::Effort::High)
+        );
+        assert_eq!(prompt.as_deref(), Some("Run the tests."));
+        assert_eq!(*max_rejections, 5);
+        assert_eq!(serde_json::to_value(&config).unwrap(), wire);
+
+        for invalid in [
+            json!("Review"),
+            json!({"Review": {"unknown": true}}),
+            json!({"Review": {"max_rejections": -1}}),
+        ] {
+            assert!(
+                serde_json::from_value::<BundleConfig>(invalid.clone()).is_err(),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]

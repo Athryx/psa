@@ -9,7 +9,10 @@ use wire::{AgentResult, BundleConfig};
 fn worker_layout() -> AgentLayout {
     AgentLayout::new("worker").bundles(vec![
         startup(),
-        BundleConfig::FileTools { read_only: true },
+        BundleConfig::FileTools {
+            read_only: true,
+            search: false,
+        },
         BundleConfig::StopWithoutTools,
     ])
 }

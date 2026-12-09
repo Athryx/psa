@@ -237,9 +237,13 @@ pub struct Ui {
     /// Decision models from the catalog, called from CodeMode.
     pub decision_models: Shared<Vec<ModelInfo>>,
     pub transcripts: HashMap<TranscriptTarget, Shared<Transcript>>,
+    /// Message boards of sessions with an open board tab.
+    pub boards: HashMap<SessionId, Shared<Board>>,
     pub transcript_status: HashMap<TranscriptTarget, String>,
     pub history_requests: HashMap<TranscriptTarget, u64>,
     pub drafts: crate::input::DraftStore,
+    /// Up/Down recall of each open agent's earlier inputs.
+    pub input_histories: HashMap<TranscriptTarget, InputHistory>,
     pub uncertain_submissions: HashSet<TranscriptTarget>,
     pub pending_submissions: HashSet<TranscriptTarget>,
     pub pending_interrupts: HashSet<TranscriptTarget>,
@@ -291,9 +295,11 @@ impl Ui {
             models: Shared::default(),
             decision_models: Shared::default(),
             transcripts: HashMap::new(),
+            boards: HashMap::new(),
             transcript_status: HashMap::new(),
             history_requests: HashMap::new(),
             drafts: crate::input::DraftStore::default(),
+            input_histories: HashMap::new(),
             uncertain_submissions: HashSet::new(),
             pending_submissions: HashSet::new(),
             pending_interrupts: HashSet::new(),
@@ -382,6 +388,10 @@ impl Ui {
         self.pending_reveals.insert(target, link);
         self.open(target, true);
     }
+    /// Show the message board of the target's session.
+    pub fn open_board(&mut self, target: TranscriptTarget) {
+        self.workspace.open_board(target);
+    }
     /// Show the makeup of the context sent for one of an agent's model turns.
     pub fn open_context(&mut self, target: TranscriptTarget, turn: u64) {
         self.workspace.open_context(target, turn);
@@ -418,6 +428,21 @@ impl Ui {
             .retain(|target, _| targets.contains(target));
         self.history_requests
             .retain(|target, _| targets.contains(target));
+        self.input_histories
+            .retain(|target, _| targets.contains(target));
+    }
+
+    /// Whether the composer's `text` is a recalled input, unedited.
+    pub(crate) fn is_recalled(&self, target: &TranscriptTarget, text: &str) -> bool {
+        self.input_histories
+            .get(target)
+            .is_some_and(|history| history.is_recalled(text))
+    }
+
+    pub(crate) fn end_recall(&mut self, target: &TranscriptTarget) {
+        if let Some(history) = self.input_histories.get_mut(target) {
+            history.end_recall();
+        }
     }
 
     pub fn change_connection(&mut self, url: String, key: String) {
@@ -579,7 +604,25 @@ pub fn app() -> Element {
             .iter()
             .flat_map(|g| g.tabs.iter().map(|t| t.target))
             .collect();
+        let board_sessions: HashSet<_> = selected
+            .1
+            .groups()
+            .iter()
+            .flat_map(|g| &g.tabs)
+            .filter(|t| t.kind == TabKind::Board)
+            .map(|t| t.target.session_id)
+            .collect();
         drop(selected);
+        if ui
+            .peek()
+            .boards
+            .keys()
+            .any(|session| !board_sessions.contains(session))
+        {
+            ui.write()
+                .boards
+                .retain(|session, _| board_sessions.contains(session));
+        }
         if ui
             .peek()
             .transcripts

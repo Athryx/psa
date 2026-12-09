@@ -406,6 +406,34 @@ impl RuntimeHandle {
         Ok(agents)
     }
 
+    /// Add a post to a session's message board. Delivering it to mentioned
+    /// agents is the caller's job.
+    pub async fn add_board_post(
+        &self,
+        post: psa_store::NewBoardPost,
+    ) -> Result<api::BoardPost, RuntimeError> {
+        let publication = self.publication.lock().await;
+        let mut cursor = self.database.write().await?;
+        let post = cursor.add_board_post(post).await?;
+        cursor.commit().await?;
+
+        publication.publish(api::StreamMessage::BoardPosted { post: post.clone() });
+        Ok(post)
+    }
+
+    /// Board posts with IDs greater than `after`, oldest first.
+    pub async fn load_board_posts(
+        &self,
+        session: SessionId,
+        after: u64,
+        limit: u32,
+    ) -> Result<Vec<api::BoardPost>, RuntimeError> {
+        let mut cursor = self.database.read().await?;
+        let posts = cursor.load_board_posts(session, after, limit).await?;
+        cursor.close().await?;
+        Ok(posts)
+    }
+
     pub async fn get_agent(
         &self,
         session: SessionId,
@@ -619,6 +647,22 @@ impl RuntimeHandle {
             },
         )
         .await
+    }
+
+    /// Resume every interrupted agent in the session with a short harness
+    /// message, returning the agents resumed.
+    pub async fn resume_interrupted(
+        &self,
+        session: SessionId,
+    ) -> Result<Vec<AgentId>, RuntimeError> {
+        self.commands
+            .resume_interrupted(
+                session,
+                crate::prompts::resume_after_interrupt(),
+                "Resumed".into(),
+            )
+            .await
+            .map_err(|_| RuntimeError::Unavailable)?
     }
 
     pub async fn interrupt(

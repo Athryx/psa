@@ -24,7 +24,7 @@ impl SetGoal {
     pub(crate) fn definition() -> ToolDefinition {
         ToolDefinition::for_type::<SetGoalArgs>(
             "set_goal",
-            "Set or replace the current goal and start running it. Call only when the user explicitly requests setting a goal.",
+            "Set or replace the current goal and start running it. Call only when the user asks in a message for a new goal. Goals the user sets with /goal are already active; do not call this for them.",
             Some(false),
         )
     }
@@ -59,7 +59,7 @@ impl Tool for SetGoal {
         Self::definition()
     }
     fn system_prompt(&self) -> ToolSystemPrompt {
-        ToolSystemPrompt { tools: None, rules: vec!["Call set_goal only when the user explicitly asks to set a goal; do not turn ordinary requests into goals.".into()] }
+        ToolSystemPrompt { tools: None, rules: vec!["Call set_goal only when the user asks in a message to set a new goal; do not turn ordinary requests into goals. A goal the user set with /goal is already active, so never call set_goal to confirm or restate it.".into()] }
     }
     fn execution_mode(&self) -> ExecutionMode {
         ExecutionMode::Sequential

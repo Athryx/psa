@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT post_id, position, sender_id FROM board_posts WHERE session_id = ? AND position <= ? ORDER BY post_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "post_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "board_posts",
+            "name": "post_id"
+          }
+        }
+      },
+      {
+        "name": "position",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "board_posts",
+            "name": "position"
+          }
+        }
+      },
+      {
+        "name": "sender_id",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "board_posts",
+            "name": "sender_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "42d8e47fa6dd7d986d15b6193709fffd1ea690842cf1d80833a260141b12f562"
+}

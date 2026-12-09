@@ -289,8 +289,14 @@ async fn replay_and_recovery_do_not_install_worker_bundles() {
     let (_directory, database, agent) = create_agent_record(psa_store::CreateAgentDefinition {
         name: "duplicate file tool".into(),
         bundles: vec![
-            psa::api::BundleConfig::FileTools { read_only: false },
-            psa::api::BundleConfig::FileTools { read_only: true },
+            psa::api::BundleConfig::FileTools {
+                read_only: false,
+                search: false,
+            },
+            psa::api::BundleConfig::FileTools {
+                read_only: true,
+                search: false,
+            },
         ],
         ..Default::default()
     })

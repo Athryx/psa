@@ -3,8 +3,8 @@ use crate::api::{
     Agent, AgentConfigInput, AgentConfigStatus, AgentDefinitionId, AgentId, AgentRequest,
     AgentResult, ClientQueryId, ClientQueryResponse, ConfigId, CreateAgent, CreateSession,
     EventsPage, EventsQuery, ForkSession, ForkedSession, NewSkill, ProjectId, RequestAccepted,
-    ResolvedAgentConfig, ResultRecord, ResultsQuery, Session, SessionId, SessionsPage,
-    SessionsQuery, Skill, StreamMessage, UpdateSession, routes,
+    ResolvedAgentConfig, ResultRecord, ResultsQuery, ResumedAgents, Session, SessionId,
+    SessionsPage, SessionsQuery, Skill, StreamMessage, UpdateSession, routes,
 };
 use eventsource_stream::Eventsource;
 use futures_util::{Stream, StreamExt};
@@ -476,6 +476,13 @@ impl Client {
 
     /// Create a child session with inherited history through the requested boundary.
     /// Returns the new session and forked agents, with source IDs in `forked_from`.
+    /// Resume every interrupted agent in the session with a short harness
+    /// message; agents in other states are left alone.
+    pub async fn resume_session(&self, id: SessionId) -> Result<ResumedAgents, ClientError> {
+        self.send(Method::POST, &routes::session_path(routes::RESUME, id), &())
+            .await
+    }
+
     pub async fn fork_session(
         &self,
         id: SessionId,
@@ -651,6 +658,16 @@ impl Client {
             response,
         )
         .await
+    }
+
+    /// Fetch a page of the session's message board posts, oldest first.
+    pub async fn list_board_posts(
+        &self,
+        session: SessionId,
+        query: &crate::api::BoardQuery,
+    ) -> Result<Vec<crate::api::BoardPost>, ClientError> {
+        self.get(&routes::session_path(routes::SESSION_BOARD, session), query)
+            .await
     }
 
     /// Fetch up to `limit` durable results, newest first, from an agent's lineage.

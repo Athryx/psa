@@ -1,6 +1,6 @@
-use super::{format_delivery_output, require_coordinator};
+use super::{find_agent_by_name, format_delivery_output, require_messaging};
 use crate::{
-    bundles::subagents::SubagentCoordinator,
+    bundles::messaging::SessionMessaging,
     prompts,
     tools::{Tool, ToolOutput, typed_tool_execute},
 };
@@ -17,10 +17,10 @@ struct SendMessageArgs {
     message: String,
 }
 pub struct SendMessage {
-    handle: SubagentCoordinator,
+    handle: SessionMessaging,
 }
 impl SendMessage {
-    pub fn with_handle(handle: SubagentCoordinator) -> Self {
+    pub fn with_handle(handle: SessionMessaging) -> Self {
         Self { handle }
     }
     pub(crate) fn definition() -> ToolDefinition {
@@ -36,7 +36,7 @@ impl SendMessage {
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
     ) -> ToolOutput {
-        let handle = match require_coordinator(&self.handle, context) {
+        let handle = match require_messaging(&self.handle, context) {
             Ok(handle) => handle,
             Err(error) => return ToolOutput::error(prompts::text(error)),
         };
@@ -56,29 +56,7 @@ impl SendMessage {
                 .list_agents(context.session().id)
                 .await
                 .map_err(|error| error.to_string())?;
-            let mut matches = agents.iter().filter(|agent| agent.name == name);
-            let target = matches.next().ok_or_else(|| {
-                let names: Vec<_> = agents
-                    .iter()
-                    .filter(|agent| agent.id != caller)
-                    .map(|agent| agent.name.as_str())
-                    .collect();
-                match names.as_slice() {
-                    [] => format!(
-                        "Unknown agent \"{name}\"; there are no other agents in this session"
-                    ),
-                    names => format!(
-                        "Unknown agent \"{name}\". Agents in this session: {}",
-                        names.join(", ")
-                    ),
-                }
-            })?;
-            if matches.next().is_some() {
-                return Err(format!("Ambiguous agent name in session: {name}"));
-            }
-            if target.id == caller {
-                return Err("You cannot send a message to yourself".into());
-            }
+            let target = find_agent_by_name(&agents, caller, &name)?;
 
             let link = context
                 .runtime()

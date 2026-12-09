@@ -2,8 +2,8 @@
 //! which owns all state, through [`AppEvent`]s.
 use super::{app::AppEvent, draft::DraftSubmission};
 use client_shared::{
-    CommandId, ReconnectBackoff, RefreshAction, SandboxAction, build_command_record,
-    can_retry_connection, describe_reloaded_config, select_session_agent,
+    CommandId, INPUT_HISTORY_PAGE, ReconnectBackoff, RefreshAction, SandboxAction,
+    build_command_record, can_retry_connection, describe_reloaded_config, select_session_agent,
 };
 use futures_util::StreamExt;
 use llm_api::providers::Model;
@@ -17,7 +17,7 @@ use psa::api::{
 use std::{future::Future, path::PathBuf};
 use tokio::{sync::mpsc::UnboundedSender, task::JoinHandle};
 
-/// Events loaded when an agent opens; older history is not fetched yet.
+/// Events loaded when an agent opens; older ones are fetched only for input recall.
 const HISTORY_PAGE: u32 = 300;
 
 #[derive(Clone)]
@@ -112,6 +112,32 @@ impl Network {
         });
     }
 
+    /// Load an agent's events before a cursor, to recall inputs from.
+    pub fn load_older_inputs(&self, session_id: SessionId, agent_id: AgentId, before: u64) {
+        self.spawn(
+            "Unable to load earlier inputs",
+            move |client, events| async move {
+                let query = EventsQuery {
+                    span: EventSpan::Before(before),
+                    limit: INPUT_HISTORY_PAGE,
+                    ..Default::default()
+                };
+                let result = client.list_events(session_id, Some(agent_id), &query).await;
+                let (page, ended) = match result {
+                    Ok(page) => (Some(page), Ok(())),
+                    Err(error) => (None, Err(error)),
+                };
+                let _ = events.send(AppEvent::OlderInputs {
+                    session_id,
+                    agent_id,
+                    before,
+                    page,
+                });
+                ended
+            },
+        );
+    }
+
     /// Follow one agent's events until aborted, reconnecting with backoff.
     pub fn follow_agent(
         &self,
@@ -177,6 +203,16 @@ impl Network {
         self.spawn("Interrupt failed", move |client, events| async move {
             client.interrupt(session_id, agent_id).await?;
             let _ = events.send(AppEvent::Notice("Interrupt requested.".into()));
+            Ok(())
+        });
+    }
+
+    /// `/resume`: restart every interrupted agent in the session.
+    pub fn resume_session(&self, session_id: SessionId) {
+        self.spawn("Resume failed", move |client, events| async move {
+            let resumed = client.resume_session(session_id).await?;
+            let notice = client_shared::describe_resumed(resumed.agents.len());
+            let _ = events.send(AppEvent::Notice(notice));
             Ok(())
         });
     }
@@ -512,6 +548,18 @@ impl Network {
             move |client, events| async move {
                 let usage = client.get_agent_model_usage(session_id, agent_id).await?;
                 let _ = events.send(AppEvent::ModelUsage { agent_id, usage });
+                Ok(())
+            },
+        );
+    }
+
+    /// `/board`: load every post of the session's board.
+    pub fn load_board(&self, session_id: SessionId) {
+        self.spawn(
+            "Unable to load the message board",
+            move |client, events| async move {
+                let posts = client_shared::load_board_posts(&client, session_id).await?;
+                let _ = events.send(AppEvent::BoardLoaded { session_id, posts });
                 Ok(())
             },
         );

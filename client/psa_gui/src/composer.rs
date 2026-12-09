@@ -372,7 +372,7 @@ fn build_command_menu(
     choosing_model: bool,
     all_models: bool,
 ) -> Option<ComposerMenu> {
-    if dismissed {
+    if dismissed || state.is_recalled(&target, text) {
         return None;
     }
     let draft = state
@@ -411,6 +411,85 @@ fn build_command_menu(
         menu,
         root_model: false,
     })
+}
+
+/// Up and Down replace the draft with the agent's earlier messages and commands;
+/// false when the key does not apply to history.
+fn recall_input(mut ui: Signal<Ui>, target: TranscriptTarget, event: &InputKeyEvent) -> bool {
+    let InputSnapshot {
+        text, selection, ..
+    } = &event.snapshot;
+    let recalled = ui.peek().is_recalled(&target, text);
+    // The browser sends these arrows only at the text's edges; a menu's arrow
+    // can still arrive here after its menu closed.
+    if !recalled && (selection.start, selection.end) != (0, 0) {
+        return false;
+    }
+    let Some(transcript) = ui.peek().transcripts.get(&target).cloned() else {
+        return false;
+    };
+
+    let step = {
+        let mut state = ui.write();
+        let history = state
+            .input_histories
+            .entry(target)
+            .or_insert_with(|| InputHistory::new(Frontend::Gui));
+        match event.key() {
+            Key::ArrowUp => history.recall_previous(&transcript, text),
+            Key::ArrowDown => history
+                .recall_next(&transcript, text)
+                .map_or(RecallStep::Unchanged, RecallStep::Show),
+            _ => return false,
+        }
+    };
+    match step {
+        RecallStep::Show(text) => show_recalled(ui, target, text),
+        RecallStep::LoadBefore(before) => {
+            spawn(async move {
+                if let Some(text) = network::load_older_input(ui, target, before).await {
+                    show_recalled(ui, target, text);
+                }
+            });
+        }
+        RecallStep::Unchanged => {}
+    }
+    true
+}
+
+fn show_recalled(mut ui: Signal<Ui>, target: TranscriptTarget, text: String) {
+    let mut state = ui.write();
+    if state.is_recalled(&target, &text) {
+        state.drafts.insert_recalled(target, text);
+    } else {
+        // Past the newest entry, the original draft is ordinary text again.
+        state.drafts.insert(target, text);
+    }
+}
+
+/// The choice `/model` or `/effort` arguments name exactly, as recorded
+/// commands do; anything else is a search for the menu.
+fn parse_exact_choice(
+    state: &Ui,
+    session_id: SessionId,
+    id: CommandId,
+    arguments: &str,
+) -> Option<MenuAction> {
+    let current = state
+        .sessions
+        .iter()
+        .find(|session| session.id == session_id)
+        .map(|session| &session.model_config);
+    match id {
+        CommandId::SessionModel => {
+            parse_model_arguments(&state.models, current, arguments).map(MenuAction::SetModel)
+        }
+        CommandId::SessionEffort => session_efforts(&state.models, current)
+            .into_iter()
+            .find(|effort| effort.as_str().eq_ignore_ascii_case(arguments.trim()))
+            .map(MenuAction::SetEffort),
+        _ => None,
+    }
 }
 
 /// Run a menu choice. The menu's highlight is reset, except that a toggle
@@ -493,8 +572,15 @@ fn run_command(
         return;
     }
     match id {
-        // Reached only with the menu dismissed: reopen it on the typed text.
+        // Reached only with the menu closed, by Esc or recall: run an exact
+        // choice, or reopen the menu on the typed text.
         CommandId::SessionModel | CommandId::SessionEffort | CommandId::SelectAgent => {
+            let choice = parse_exact_choice(&ui.peek(), target.session_id, id, &arguments);
+            if let Some(choice) = choice {
+                apply_menu_choice(ui, target, root, choice, composer);
+                return;
+            }
+            ui.write().end_recall(&target);
             let text = format!("/{} {arguments}", id.spec().name);
             ui.write().drafts.insert(target, text);
             composer.dismissed.set(None);
@@ -519,10 +605,14 @@ fn run_command(
     ui.write().drafts.remove(&target);
     match id {
         CommandId::Info => composer.info_open.set(true),
+        CommandId::Board => ui.write().open_board(target),
         CommandId::Rename if arguments.is_empty() => {
             composer.prompt.set(Some(SlashPrompt::RenameSession))
         }
         CommandId::Rename => spawn_rename(ui, target, arguments),
+        CommandId::Resume => {
+            spawn(network::resume_session(ui, target.session_id));
+        }
         CommandId::Fork => {
             spawn(network::record_command(
                 ui,
@@ -1003,6 +1093,12 @@ fn ComposerEditor(tab: Tab, root: bool) -> Element {
             }
             return;
         }
+        if matches!(event.key(), Key::ArrowUp | Key::ArrowDown) {
+            if !root && recall_input(ui, target, &event) {
+                event.prevent_default();
+            }
+            return;
+        }
         if event.key() == Key::Escape && !root {
             event.prevent_default();
             event.stop_propagation();
@@ -1089,7 +1185,10 @@ fn ComposerEditor(tab: Tab, root: bool) -> Element {
                         let text = snapshot.text.clone();
                         let accepted = ui.write().drafts.apply_snapshot(target, snapshot);
                         if accepted && edited {
-                            ui.write().workspace.promote(tab.id);
+                            let mut state = ui.write();
+                            state.workspace.promote(tab.id);
+                            state.end_recall(&target);
+                            drop(state);
                             selected.set(0);
                             dismissed.set(None);
                             choosing_model.set(None);

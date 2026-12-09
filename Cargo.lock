@@ -5040,6 +5040,7 @@ dependencies = [
  "actors",
  "agent_trace",
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "image",
  "jsonschema",

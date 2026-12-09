@@ -7,7 +7,10 @@ use super::{
 use crate::{cancellation::Cancellation, probes::ProbeHandle};
 use psa::api::{EventEnvelope, events::*};
 use psa_shared::probe_transport::ProbeError;
-use psa_store::{Database, DbError, EventBatchItem, InferenceResultEvents, Session};
+use psa_store::{
+    Database, DbError, EventBatchItem, InferenceResultEvents, PrivateEvent, PrivateEventKind,
+    Session,
+};
 use psa_store::{EventRange, NewEvent};
 
 /// Invocation capabilities with either borrowed hook state or owned tool snapshots.
@@ -20,7 +23,12 @@ pub struct AgentContext<'a> {
     state: ContextState<'a>,
     probe: Option<&'a ProbeHandle>,
     sessions: &'a RuntimeHandle,
+    /// Private events staged for the tool result of this invocation, shared
+    /// with its nested invocations. Hook contexts have none.
+    staged: Option<StagedPrivateEvents>,
 }
+
+type StagedPrivateEvents = std::sync::Arc<std::sync::Mutex<Vec<PrivateEvent>>>;
 
 enum ContextState<'a> {
     Borrowed(&'a mut AgentManagerState),
@@ -54,6 +62,7 @@ impl<'a> AgentContext<'a> {
             state: ContextState::Invocation(snapshot),
             probe: Some(probe),
             sessions,
+            staged: Some(StagedPrivateEvents::default()),
         }
     }
 
@@ -82,6 +91,7 @@ impl<'a> AgentContext<'a> {
             state: ContextState::Borrowed(state),
             probe,
             sessions,
+            staged: None,
         }
     }
 
@@ -138,6 +148,39 @@ impl<'a> AgentContext<'a> {
             state: ContextState::Invocation(snapshot.clone()),
             probe: self.probe,
             sessions: self.sessions,
+            staged: self.staged.clone(),
+        })
+    }
+
+    /// Stage a private event to save with this invocation's tool result,
+    /// replacing one of the same kind staged earlier. Nested invocations, such
+    /// as CodeMode function calls, share their tool call's staged events. The
+    /// tool's own output wins over a staged event of the same kind.
+    pub fn stage_private_event(&self, event: PrivateEvent) -> Result<(), String> {
+        let staged = self
+            .staged
+            .as_ref()
+            .ok_or("Private events can only be staged by a tool invocation")?;
+        let mut staged = staged.lock().expect("staged private events lock");
+        staged.retain(|existing| existing.kind() != event.kind());
+        staged.push(event);
+        Ok(())
+    }
+
+    /// The private event of this kind staged so far in this invocation.
+    pub fn staged_private_event(&self, kind: PrivateEventKind) -> Option<PrivateEvent> {
+        let staged = self
+            .staged
+            .as_ref()?
+            .lock()
+            .expect("staged private events lock");
+        staged.iter().find(|event| event.kind() == kind).cloned()
+    }
+
+    /// Remove and return every staged private event.
+    pub(crate) fn take_staged_private_events(&self) -> Vec<PrivateEvent> {
+        self.staged.as_ref().map_or_else(Vec::new, |staged| {
+            std::mem::take(&mut *staged.lock().expect("staged private events lock"))
         })
     }
 

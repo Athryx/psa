@@ -56,7 +56,10 @@ pub(super) fn snapshots() -> (AgentDefinition, Agent, Session) {
 async fn registry_follows_bundle_installation_and_cleanup() {
     let (mut definition, agent, session) = snapshots();
     definition.bundles = vec![
-        BundleConfig::FileTools { read_only: true },
+        BundleConfig::FileTools {
+            read_only: true,
+            search: false,
+        },
         BundleConfig::Bash,
         BundleConfig::CodeMode,
         BundleConfig::AskQuestion {
@@ -92,7 +95,10 @@ async fn writable_files_and_interactive_question_are_installed() {
     let (mut definition, mut agent, session) = snapshots();
     agent.interactive = true;
     definition.bundles = vec![
-        BundleConfig::FileTools { read_only: false },
+        BundleConfig::FileTools {
+            read_only: false,
+            search: false,
+        },
         BundleConfig::AskQuestion {
             interactive_only: true,
         },

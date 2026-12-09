@@ -6,6 +6,7 @@ use std::{future::Future, pin::Pin, rc::Rc};
 
 mod agent_info;
 mod app;
+mod board_view;
 mod command_prompt;
 mod composer;
 mod context_view;

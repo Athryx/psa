@@ -99,7 +99,10 @@ async fn real_worker_shares_bash_sessions_in_both_directions() {
     let mut definition = state.definition().clone();
     definition.bundles = vec![
         psa::api::BundleConfig::Bash,
-        psa::api::BundleConfig::FileTools { read_only: true },
+        psa::api::BundleConfig::FileTools {
+            read_only: true,
+            search: false,
+        },
         psa::api::BundleConfig::CodeMode,
     ];
     let installed = psa_components::bundles::BuiltinComponents::default()

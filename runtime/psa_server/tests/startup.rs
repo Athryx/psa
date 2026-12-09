@@ -86,9 +86,13 @@ async fn config_uses_data_directory_and_never_overwrites_invalid_or_explicit_fil
                 cwd: true,
                 skills: true,
             },
-            psa::api::BundleConfig::FileTools { read_only: false },
+            psa::api::BundleConfig::FileTools {
+                read_only: false,
+                search: false
+            },
             psa::api::BundleConfig::Bash,
             psa::api::BundleConfig::Subagents,
+            psa::api::BundleConfig::DirectMessages,
             psa::api::BundleConfig::Goal {
                 interactive_only: true,
             },
@@ -302,7 +306,10 @@ async fn config_parses_agent_defaults_and_preserves_explicit_empty_lists() {
                 cwd: false,
                 skills: true,
             },
-            psa::api::BundleConfig::FileTools { read_only: false },
+            psa::api::BundleConfig::FileTools {
+                read_only: false,
+                search: false
+            },
             psa::api::BundleConfig::Bash
         ]
     );

@@ -21,7 +21,7 @@ overrides the model catalog's context limit; without a known limit automatic
 compaction does nothing. Generated server configs include the bundle in
 `agent_defaults.bundles`; omit it to disable compaction. Migration 0024 moved
 stored `before_request` Compaction hooks into bundles. Compaction is not a
-completion mode and works with Goal, StopWithoutTools, and TypedResult.
+completion mode and works with Goal, StopWithoutTools, TypedResult, and Review.
 
 ## Commands
 

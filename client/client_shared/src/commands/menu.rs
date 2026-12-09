@@ -6,7 +6,7 @@ use super::{
     split_command_line,
 };
 use crate::{DraftRoot, draft_model_label};
-use llm_api::providers::{Effort, ModelConfig};
+use llm_api::providers::{Effort, Model, ModelConfig};
 use psa::api::{ConfigGroup, ConfigId, ModelInfo, ModelKind, ModelSelection, Probe, ProbeId};
 
 /// What a client knows when it builds the menu.
@@ -495,6 +495,37 @@ pub fn build_effort_config(
         config.effort = effort;
         config
     })
+}
+
+/// The config `/model` arguments name exactly, as a slug and optionally an
+/// effort: the form recorded in transcripts. `None` when they are a search.
+pub fn parse_model_arguments(
+    models: &[ModelInfo],
+    current: Option<&ModelConfig>,
+    arguments: &str,
+) -> Option<ModelConfig> {
+    let mut words = arguments.split_whitespace();
+    let model = Model::parse_slug(words.next()?).ok()?;
+    let effort = words.next();
+    if words.next().is_some() {
+        return None;
+    }
+
+    let info = models.iter().find(|info| info.model == model)?;
+    let preferred = current
+        .map(|config| config.effort)
+        .unwrap_or(Effort::Medium);
+    let default = choose_effort(info, preferred);
+    let effort = match effort {
+        None => default,
+        Some(name) => info
+            .reasoning_options
+            .iter()
+            .map(|option| option.effort)
+            .chain([default])
+            .find(|effort| effort.as_str().eq_ignore_ascii_case(name))?,
+    };
+    Some(ModelConfig { model, effort })
 }
 
 /// `preferred` if `model` supports it, otherwise the model's first effort.

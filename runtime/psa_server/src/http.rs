@@ -241,6 +241,7 @@ pub fn router(state: AppState) -> Router {
         .route(routes::GLOBAL_EVENTS, get(global_events))
         .route(routes::SESSION, get(get_session).patch(update_session))
         .route(routes::FORK, post(fork_session))
+        .route(routes::RESUME, post(resume_session))
         .route(routes::AGENTS, post(create_agent).get(list_agents))
         .route(routes::AGENT, get(get_agent))
         .route(routes::AGENT_COMPONENTS, get(get_agent_components))
@@ -250,6 +251,7 @@ pub fn router(state: AppState) -> Router {
         .route(routes::REQUESTS, post(submit_request))
         .route(routes::COMMANDS, post(run_command))
         .route(routes::CLIENT_QUERY_RESPONSE, post(respond_to_client_query))
+        .route(routes::SESSION_BOARD, get(get_session_board))
         .route(routes::SESSION_EVENTS, get(session_events))
         .route(routes::AGENT_EVENTS, get(agent_events))
         .route(routes::PROVIDERS, get(list_providers))
@@ -693,6 +695,17 @@ async fn fork_session(
     Ok((StatusCode::CREATED, Json(view)))
 }
 
+async fn resume_session(
+    State(state): State<AppState>,
+    ApiPath(id): ApiPath<u64>,
+) -> Result<Json<api::ResumedAgents>, HttpError> {
+    state.require_accepting()?;
+
+    let session = state.runtime.get_session(SessionId(id)).await?;
+    let agents = state.runtime.resume_interrupted(session.id).await?;
+    Ok(Json(api::ResumedAgents { agents }))
+}
+
 async fn create_agent(
     State(state): State<AppState>,
     ApiPath(session): ApiPath<u64>,
@@ -769,6 +782,18 @@ async fn get_agent_results(
         .load_last_results(SessionId(session), AgentId(agent), query.limit)
         .await?;
     Ok(Json(results))
+}
+
+async fn get_session_board(
+    State(state): State<AppState>,
+    ApiPath(session): ApiPath<u64>,
+    ApiQuery(query): ApiQuery<api::BoardQuery>,
+) -> Result<Json<Vec<api::BoardPost>>, HttpError> {
+    let posts = state
+        .runtime
+        .load_board_posts(SessionId(session), query.after, query.limit.unwrap_or(200))
+        .await?;
+    Ok(Json(posts))
 }
 
 async fn submit_request(
@@ -1207,7 +1232,8 @@ fn matches_result_filter(message: &api::StreamMessage, results_only: bool) -> bo
         }
         api::StreamMessage::Upsert { .. }
         | api::StreamMessage::Delta { .. }
-        | api::StreamMessage::Removed { .. } => false,
+        | api::StreamMessage::Removed { .. }
+        | api::StreamMessage::BoardPosted { .. } => false,
         // Snapshot/cursor recovery and runtime control messages retain their normal scope.
         _ => true,
     }
@@ -1258,6 +1284,7 @@ fn matches_scope(
             ..
         } => (*session_id, Some(*agent_id)),
         api::StreamMessage::SessionUpdated { session } => (session.id, None),
+        api::StreamMessage::BoardPosted { post } => (post.session_id, None),
         _ => return false,
     };
     owner == session && (stream.is_none() || agent.is_none() || stream == agent)
@@ -1406,6 +1433,7 @@ mod tests {
             ("GET", routes::SESSION),
             ("PATCH", routes::SESSION),
             ("POST", routes::FORK),
+            ("POST", routes::RESUME),
             ("GET", routes::AGENTS),
             ("POST", routes::AGENTS),
             ("GET", routes::AGENT),
@@ -1415,6 +1443,7 @@ mod tests {
             ("POST", routes::REQUESTS),
             ("POST", routes::COMMANDS),
             ("POST", routes::CLIENT_QUERY_RESPONSE),
+            ("GET", routes::SESSION_BOARD),
             ("GET", routes::SESSION_EVENTS),
             ("GET", routes::AGENT_EVENTS),
             ("GET", routes::AGENT_RESULTS),
@@ -1486,7 +1515,10 @@ mod tests {
                     cwd: false,
                     skills: false,
                 },
-                api::BundleConfig::FileTools { read_only: false },
+                api::BundleConfig::FileTools {
+                    read_only: false,
+                    search: false,
+                },
                 api::BundleConfig::StopWithoutTools,
             ],
         };

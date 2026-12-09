@@ -100,7 +100,7 @@ impl Fixture {
     }
 
     async fn create_agent_tool(&self) -> CreateAgent {
-        let handle = self.resources.handle().subagents();
+        let handle = self.resources.handle().messaging();
         let templates = handle
             .load_child_templates(&self.state.definition().permitted_subagents)
             .await

@@ -148,6 +148,13 @@ pub struct ForkedSession {
     pub agents: Vec<Agent>,
 }
 
+/// Agents a session resume restarted. Each was interrupted and received a
+/// short harness message telling it to continue.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumedAgents {
+    pub agents: Vec<AgentId>,
+}
+
 /// Session selection shared by summary pages and by clients applying live
 /// summary updates, so both agree on membership. Criteria combine with AND;
 /// the default filter matches every session.

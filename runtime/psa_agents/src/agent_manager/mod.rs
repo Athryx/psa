@@ -793,7 +793,7 @@ pub(crate) async fn run_worker(
                         .persist_events(&[
                             NewEvent::new(EventType::Message(Message {
                                 source: request.source,
-                                description: None,
+                                description: request.description,
                                 message_type: request.message_type,
                                 content: request.content,
                                 metadata: Default::default(),

@@ -129,12 +129,14 @@ fn build_command_note(command: &GoalCommand, previous: &GoalState, next: &GoalSt
     let (text, label) = match command {
         GoalCommand::Set { .. } if previous.goal.is_some() => (
             format!(
-                "The user replaced the goal {previous_goal} with a new goal: {goal}. Work on the new goal until it is completed or blocked."
+                "The user replaced the goal {previous_goal} using /goal; the new goal is already active: {goal}. Do not call set_goal for it. Work on the new goal until it is completed or blocked, then report that with set_goal_status."
             ),
             "Goal replaced",
         ),
         GoalCommand::Set { .. } => (
-            format!("The user set a goal: {goal}. Work on it until it is completed or blocked."),
+            format!(
+                "The user set this goal using /goal, and it is already active: {goal}. Do not call set_goal for it. Work on it until it is completed or blocked, then report that with set_goal_status."
+            ),
             "Goal set",
         ),
         GoalCommand::Pause { .. } => (
@@ -145,7 +147,7 @@ fn build_command_note(command: &GoalCommand, previous: &GoalState, next: &GoalSt
         ),
         GoalCommand::Resume => (
             format!(
-                "The user resumed the goal: {goal}. Continue working on it until it is completed or blocked."
+                "The user resumed this goal using /goal, and it is active again: {goal}. Do not call set_goal for it. Continue working on it until it is completed or blocked, then report that with set_goal_status."
             ),
             "Goal resumed",
         ),

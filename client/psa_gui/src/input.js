@@ -102,6 +102,8 @@ if (!window.psaInputs) {
             origin.sequence === mutation.expected.sequence && group.clock === mutation.expected.clock) {
             group.text = mutation.text;
             group.applied = mutation.id;
+            // Edits advance the clock, which ends the recall.
+            group.recalled = mutation.recalled ? group.clock : null;
             for (const other of group.editors) {
                 const range = other === origin ? (mutation.selection ?? {
                     start: mutation.text.length, end: mutation.text.length, direction: 'none',
@@ -165,6 +167,7 @@ if (!window.psaInputs) {
                     // before initializing its replacement (never to a new mount).
                     group.text = initialMutation.text;
                     group.applied = initialMutation.id;
+                    group.recalled = initialMutation.recalled ? group.clock : null;
                 }
             }
             const editor = {
@@ -208,7 +211,9 @@ if (!window.psaInputs) {
                 const captureEnter = composer || node.dataset.psaCaptureEnter === 'true';
                 const captureEscape = composer || node.dataset.psaCaptureEscape === 'true';
                 const dismissed = editor.dismissed === group.clock;
-                const slash = composer && !dismissed && node.value.startsWith('/') && !node.value.startsWith('//');
+                // A recalled command is history to step through, not a menu filter.
+                const recalled = composer && group.recalled === group.clock;
+                const slash = composer && !dismissed && !recalled && node.value.startsWith('/') && !node.value.startsWith('//');
                 // Names and picker capability come from Rust's COMMANDS, not a
                 // duplicated list or a previous render's menu. Match Rust's
                 // char::is_whitespace, not JS's different whitespace class.
@@ -229,6 +234,11 @@ if (!window.psaInputs) {
                 const menu = completion || picker || rootChooser;
                 const plain = !event.ctrlKey && !event.altKey && !event.metaKey;
                 const key = event.key;
+                // Elsewhere in the text, arrows move the caret between lines.
+                const caret = node.selectionStart === node.selectionEnd ? node.selectionStart : null;
+                const atEnd = recalled && caret === node.value.length;
+                const history = !!config.history && plain && !event.shiftKey &&
+                    ((key === 'ArrowUp' && (caret === 0 || atEnd)) || (key === 'ArrowDown' && atEnd));
                 const workspaceShortcut = !event.shiftKey && !event.metaKey && (
                     (event.ctrlKey && !event.altKey && (key === 'End' || key.toLowerCase() === 'w')) ||
                     (event.altKey && !event.ctrlKey && (
@@ -240,7 +250,7 @@ if (!window.psaInputs) {
                 const handled = (captureEnter && key === 'Enter' && !event.shiftKey) ||
                     (captureEscape && key === 'Escape') ||
                     (plain && !event.shiftKey && (completion || picker) && key === 'Tab') ||
-                    (plain && menu && (key === 'ArrowUp' || key === 'ArrowDown'));
+                    history || (plain && menu && (key === 'ArrowUp' || key === 'ArrowDown'));
                 if (!handled) {
                     // The desktop's delegated Dioxus key listener uses synchronous
                     // IPC. Native typing/navigation must never reach that bridge.

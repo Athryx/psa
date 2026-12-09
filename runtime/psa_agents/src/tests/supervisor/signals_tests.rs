@@ -732,7 +732,7 @@ async fn background_reports_cannot_restart_parent_even_if_interrupted_after_acce
     };
     fixture
         .manager
-        .submit_request(fixture.session, fixture.agent, request.clone(), false)
+        .submit_request(fixture.session, fixture.agent, request.clone(), false, None)
         .await
         .unwrap();
     assert!(matches!(
@@ -758,7 +758,7 @@ async fn background_reports_cannot_restart_parent_even_if_interrupted_after_acce
     assert!(
         fixture
             .manager
-            .submit_request(fixture.session, fixture.agent, request.clone(), false)
+            .submit_request(fixture.session, fixture.agent, request.clone(), false, None)
             .await
             .is_err()
     );

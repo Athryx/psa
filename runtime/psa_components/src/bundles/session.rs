@@ -2,7 +2,7 @@
 use super::{
     CleanupError,
     decision_models::DecisionHandle,
-    subagents::{CoordinatorRuntime, SubagentCoordinator},
+    messaging::{CoordinatorRuntime, SessionMessaging},
 };
 use futures_util::future::BoxFuture;
 use psa::api::SessionId;
@@ -14,12 +14,12 @@ use psa_agents::{
 
 #[derive(Clone)]
 pub struct SessionBundleHandle {
-    subagents: SubagentCoordinator,
+    messaging: SessionMessaging,
     decisions: DecisionHandle,
 }
 impl SessionBundleHandle {
-    pub fn subagents(&self) -> SubagentCoordinator {
-        self.subagents.clone()
+    pub fn messaging(&self) -> SessionMessaging {
+        self.messaging.clone()
     }
     pub(crate) fn decisions(&self) -> DecisionHandle {
         self.decisions.clone()
@@ -28,7 +28,7 @@ impl SessionBundleHandle {
 
 pub struct SessionBundleResources {
     lifecycle_hooks: Vec<Box<dyn SessionLifecycleHook>>,
-    subagents: CoordinatorRuntime,
+    messaging: CoordinatorRuntime,
     decisions: DecisionHandle,
 }
 impl SessionBundleResources {
@@ -39,18 +39,18 @@ impl SessionBundleResources {
         providers: Option<psa_models::ProviderRegistry>,
     ) -> Self {
         let decisions = DecisionHandle::new(providers, sessions.model_catalog().cloned());
-        let subagents = CoordinatorRuntime::start(session, sessions);
+        let messaging = CoordinatorRuntime::start(session, sessions);
         let lifecycle_hooks: Vec<Box<dyn SessionLifecycleHook>> =
-            vec![Box::new(subagents.handle())];
+            vec![Box::new(messaging.handle())];
         Self {
-            subagents,
+            messaging,
             lifecycle_hooks,
             decisions,
         }
     }
     pub fn handle(&self) -> SessionBundleHandle {
         SessionBundleHandle {
-            subagents: self.subagents.handle(),
+            messaging: self.messaging.handle(),
             decisions: self.decisions.clone(),
         }
     }
@@ -60,7 +60,7 @@ impl SessionBundleResources {
         }
     }
     pub async fn cleanup(&mut self) -> Result<(), CleanupError> {
-        self.subagents.cleanup().await
+        self.messaging.cleanup().await
     }
 }
 

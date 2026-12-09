@@ -1,16 +1,21 @@
 //! Concrete internal functions callable from codemode. The function interface
 //! is re-exported from `psa_agents`.
 
+pub(crate) mod board_messages;
 pub(crate) mod decide;
 pub(crate) mod help;
 mod host;
 pub(crate) mod list_decision_models;
+pub(crate) mod new_board_messages;
 pub(crate) mod prior_results;
 
 pub(crate) use host::AgentCodeModeHost;
 
 pub use psa_agents::codemode_functions::*;
 
+#[cfg(test)]
+#[path = "../tests/codemode_functions/board_tests.rs"]
+mod board_tests;
 #[cfg(test)]
 #[path = "../tests/codemode_functions/decision_tests.rs"]
 mod decision_tests;

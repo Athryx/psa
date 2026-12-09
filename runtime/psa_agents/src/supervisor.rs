@@ -188,6 +188,8 @@ pub(crate) struct QueuedRequest {
     pub delivery: MessageDelivery,
     pub content: Vec<llm_api::api::ContentBlock>,
     pub message_type: MessageType,
+    /// Short label shown for harness messages.
+    pub description: Option<String>,
     pub source: Option<psa::api::events::AgentMessageLink>,
     pub allow_restart: bool,
 }
@@ -306,6 +308,14 @@ pub enum SupervisorCommand {
         request: psa::api::RunCommand,
         #[reply]
         reply: oneshot::Sender<Result<oneshot::Receiver<CommandResult>, RuntimeError>>,
+    },
+    /// Resume every interrupted agent in the session with a harness message.
+    ResumeInterrupted {
+        session: SessionId,
+        content: Vec<llm_api::api::ContentBlock>,
+        description: String,
+        #[reply]
+        reply: oneshot::Sender<Result<Vec<AgentId>, RuntimeError>>,
     },
     /// Conditional steering for background hooks; never restarts a stopped agent.
     SubmitIfNotInterrupted {
@@ -752,13 +762,24 @@ impl Supervisor {
             SupervisorCommand::IsBusy { session, reply } => {
                 let _ = reply.send(self.is_busy(session));
             }
+            SupervisorCommand::ResumeInterrupted {
+                session,
+                content,
+                description,
+                reply,
+            } => {
+                let result = self.resume_interrupted(session, content, description).await;
+                let _ = reply.send(result);
+            }
             SupervisorCommand::SubmitIfNotInterrupted {
                 session,
                 agent,
                 request,
                 reply,
             } => {
-                let result = self.submit_request(session, agent, request, false).await;
+                let result = self
+                    .submit_request(session, agent, request, false, None)
+                    .await;
                 let _ = reply.send(result);
             }
             SupervisorCommand::SubscribeSteering {
@@ -941,7 +962,41 @@ impl Supervisor {
         agent: AgentId,
         request: AgentRequest,
     ) -> Result<RequestAccepted, RuntimeError> {
-        self.submit_request(session, agent, request, true).await
+        self.submit_request(session, agent, request, true, None)
+            .await
+    }
+
+    async fn resume_interrupted(
+        &mut self,
+        session: SessionId,
+        content: Vec<llm_api::api::ContentBlock>,
+        description: String,
+    ) -> Result<Vec<AgentId>, RuntimeError> {
+        let mut cursor = self.db.read().await?;
+        let agents = cursor.list_agents(session).await?;
+        cursor.close().await?;
+
+        let mut resumed = Vec::new();
+        for agent in agents {
+            if agent.state != AgentState::Interrupted {
+                continue;
+            }
+            let request = AgentRequest::Message {
+                delivery: MessageDelivery::Resume,
+                content: content.clone(),
+                source: None,
+            };
+            match self
+                .submit_request(session, agent.id, request, true, Some(description.clone()))
+                .await
+            {
+                Ok(_) => resumed.push(agent.id),
+                // Resumed or restarted by something else since the listing.
+                Err(RuntimeError::InvalidResume) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(resumed)
     }
 
     async fn submit_request(
@@ -950,6 +1005,7 @@ impl Supervisor {
         agent: AgentId,
         request: AgentRequest,
         allow_restart: bool,
+        harness_description: Option<String>,
     ) -> Result<RequestAccepted, RuntimeError> {
         if self.shutting_down {
             return Err(RuntimeError::Unavailable);
@@ -967,6 +1023,11 @@ impl Supervisor {
         let session_snapshot = cursor.get_session(session).await?;
 
         let (delivery, content, message_type, source) = match request {
+            AgentRequest::Message {
+                delivery,
+                content,
+                source: None,
+            } if harness_description.is_some() => (delivery, content, MessageType::Harness, None),
             AgentRequest::Message {
                 delivery,
                 content,
@@ -1052,6 +1113,7 @@ impl Supervisor {
                 delivery,
                 content,
                 message_type,
+                description: harness_description,
                 source,
                 allow_restart,
             })

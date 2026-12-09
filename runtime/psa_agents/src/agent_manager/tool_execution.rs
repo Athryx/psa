@@ -260,22 +260,38 @@ async fn invoke(
     let tool = &tools[index];
     let mut context = AgentContext::invocation(snapshot, probe, sessions);
     let (sender, cancellation) = Cancellation::channel();
-    let future = tool.execute(arguments, &mut context, cancellation);
-    tokio::pin!(future);
-    let result = tokio::select! {
-        biased;
-        _ = async {
-            if !*cancelled.borrow() { let _ = cancelled.changed().await; }
-        } => {
-            let _ = sender.send(());
-            tokio::time::timeout(tool.cancellation_timeout(), &mut future).await.ok()
+    let result = {
+        let future = tool.execute(arguments, &mut context, cancellation);
+        tokio::pin!(future);
+        tokio::select! {
+            biased;
+            _ = async {
+                if !*cancelled.borrow() { let _ = cancelled.changed().await; }
+            } => {
+                let _ = sender.send(());
+                tokio::time::timeout(tool.cancellation_timeout(), &mut future).await.ok()
+            }
+            output = &mut future => Some(output),
         }
-        output = &mut future => Some(output),
     };
-    (
-        call_id,
-        result.unwrap_or_else(|| ToolOutput::error(prompts::tool_timed_out())),
-    )
+
+    // A tool that timed out never returned what it staged its events for.
+    let output = match result {
+        Some(mut output) => {
+            for event in context.take_staged_private_events() {
+                if !output
+                    .private_events
+                    .iter()
+                    .any(|own| own.kind() == event.kind())
+                {
+                    output.private_events.push(event);
+                }
+            }
+            output
+        }
+        None => ToolOutput::error(prompts::tool_timed_out()),
+    };
+    (call_id, output)
 }
 
 #[cfg(test)]

@@ -776,6 +776,7 @@ textarea {
   overflow:hidden;
   text-overflow:ellipsis
 }
+.message-nav-list button.command { font-family:ui-monospace,monospace }
 .message-nav-list button:hover { color:var(--text) }
 /* The current message is marked like the active settings tab. */
 .message-nav-list button[data-current] { background:var(--raised); color:var(--accent) }
@@ -1585,3 +1586,15 @@ textarea {
 /* In-place renaming of sidebar rows. */
 .inline-rename input { width:100%; padding:5px 8px; border-color:var(--accent) }
 .session-rename { padding:1px 0 }
+/* Message board: newest post first, each a heading over its text. */
+.board-view { flex:1; min-height:0; overflow:auto; padding:24px max(16px,calc((100% - 85rch)/2)) }
+.board-toolbar { display:flex; align-items:center; gap:8px; margin-bottom:16px }
+.board-toolbar h2 { margin:0 auto 0 0; font-size:16px }
+.board-search { width:min(320px,50%); padding:6px 8px; background:var(--panel); border:1px solid var(--line); border-radius:6px }
+.board-toolbar button { padding:5px 12px; border-color:var(--line); border-radius:6px; color:var(--muted) }
+.board-toolbar button:hover { color:var(--text) }
+.board-post { padding:10px 0; border-top:1px solid var(--line) }
+.board-post-heading { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px; margin-bottom:4px }
+.board-post-id,.board-post-time { color:var(--muted); font-size:12px }
+.board-post-mentions { color:var(--accent) }
+.board-post-time { margin-left:auto }

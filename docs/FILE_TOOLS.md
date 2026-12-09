@@ -1,8 +1,10 @@
 # Native file tools
 
-Select the `FileTools { read_only }` bundle to enable file tools. False installs
-model-facing `read`, `edit`, and `write`; true installs only `read`. The flag
-defaults to false inside the required payload. Bare `"FileTools"` is invalid.
+Select the `FileTools { read_only, search }` bundle to enable file tools. It
+always installs model-facing `read`; `read_only = false` adds `edit` and `write`,
+and `search = true` adds the search tools `ls`, `grep`, and `find`. Both flags
+default to false inside the required payload; `search` is omitted from serialized
+configurations when false. Bare `"FileTools"` is invalid.
 Tools have no standalone configuration or agent/defaults `tools` field.
 Pi's behavior/prompt attribution notice is retained in `docs/PI_LICENSE.txt`.
 For example:
@@ -19,6 +21,29 @@ server's filesystem. Relative paths use the invocation's session working
 directory. `@` prefixes, Unicode spaces, `file://` URLs, and `~` expansion follow
 Pi's POSIX path conventions; home expansion uses the remote shell, not the
 server's home directory. The remote system needs `sh` for home/existence checks.
+
+## Listing and search
+
+With `search = true`, `ls`, `grep`, and `find` port Pi's `ls.js`, `grep.js`, and `find.js`, keeping their
+names, argument names (`ignoreCase`, `literal`, `context`, `glob`, `limit`),
+descriptions, limits, and notices:
+
+- `ls` lists one directory through the probe's directory listing: case-insensitive
+  order, `/` after directories, dotfiles included, 500 entries by default. Symlinked
+  directories are listed without `/`, because the listing does not follow links.
+- `grep` runs the probe's bundled `rg --no-config --json --hidden`, respecting
+  `.gitignore`. A directory search runs inside the directory so `glob` is relative
+  to it. 100 matches by default; the limit notice appears only when another match
+  proves results were cut off, and the last match keeps its trailing context.
+  Lines are cut to 500 characters.
+- `find` runs the probe's bundled `fd --glob --hidden`, 1000 results by default.
+  Patterns containing `/` match full paths, anchored at the search directory
+  unless absolute. Outside git repositories `--no-require-git` keeps `.gitignore`
+  rules in effect. An all-lowercase pattern matches case-insensitively.
+
+Output keeps whole lines up to 50 KiB (Pi's head truncation), with Pi's bracketed
+notices. `rg` and `fd` come from the probe executable, which extracts them into its
+data directory and puts them on the path of spawned processes.
 
 ## Compatibility scope
 

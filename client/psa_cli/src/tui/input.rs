@@ -4,10 +4,11 @@ use super::{
     composer::Composer,
     settings::SettingRow,
 };
-use client_shared::{CandidateKind, ComposerInput, Frontend, parse_composer_input};
+use client_shared::{CandidateKind, ComposerInput, Frontend, RecallStep, parse_composer_input};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use psa::api::{AgentId, EventsPage, SessionId};
 
 /// Transcript lines one mouse wheel step scrolls.
 const WHEEL_LINES: usize = 3;
@@ -81,7 +82,6 @@ impl App {
             self.handle_interrupt_key();
             return;
         }
-        self.quit_armed = false;
 
         if self.overlay.is_some() {
             self.handle_overlay_key(key);
@@ -96,7 +96,8 @@ impl App {
         self.handle_composer_key(key);
     }
 
-    /// Ctrl-C closes a dialog, then clears the input, then quits when pressed twice.
+    /// Ctrl-C closes a dialog, clears the input, or quits when it is empty.
+    /// Cleared text can be recalled until the TUI closes.
     fn handle_interrupt_key(&mut self) {
         if matches!(self.overlay, Some(Overlay::Settings { .. })) {
             self.close_settings();
@@ -106,15 +107,13 @@ impl App {
             return;
         }
         if !self.composer.is_empty() {
-            self.clear_composer();
+            let text = self.composer.take();
+            self.input_history_mut().0.save_cleared(text);
+            self.completion.reset();
+            self.show_all_models = false;
             return;
         }
-        if self.quit_armed {
-            self.quit = true;
-            return;
-        }
-        self.quit_armed = true;
-        self.set_notice("Press Ctrl+C again to quit.");
+        self.quit = true;
     }
 
     /// Keys acting on the transcript or agent rather than the input.
@@ -221,6 +220,8 @@ impl App {
         match key.code {
             _ if is_newline_key(key) => self.composer.insert_char('\n'),
             KeyCode::Enter => self.submit(),
+            KeyCode::Up => return self.recall_previous_input(),
+            KeyCode::Down => return self.recall_next_input(),
             _ if apply_edit_key(&mut self.composer, key) => {}
             _ => return,
         }
@@ -230,6 +231,62 @@ impl App {
         if !self.composer.text().starts_with("/model ") {
             self.show_all_models = false;
         }
+    }
+
+    /// Replace the input with the message or command before it.
+    fn recall_previous_input(&mut self) {
+        let current = self.composer.text().to_owned();
+        let (history, transcript) = self.input_history_mut();
+        let step = history.recall_previous(transcript, &current);
+        self.apply_recall_step(step);
+    }
+
+    /// Go back towards the text that was being typed before recall.
+    fn recall_next_input(&mut self) {
+        let current = self.composer.text().to_owned();
+        let (history, transcript) = self.input_history_mut();
+        if let Some(text) = history.recall_next(transcript, &current) {
+            self.apply_recall_step(RecallStep::Show(text));
+        }
+    }
+
+    fn apply_recall_step(&mut self, step: RecallStep) {
+        match step {
+            RecallStep::Show(text) => {
+                self.composer.set_text(text);
+                self.completion.reset();
+            }
+            RecallStep::LoadBefore(before) => {
+                if let Some(view) = &self.view {
+                    self.network
+                        .load_older_inputs(view.session_id, view.agent_id, before);
+                }
+            }
+            RecallStep::Unchanged => {}
+        }
+    }
+
+    /// Continue a recall that went past the loaded transcript.
+    pub fn apply_older_inputs(
+        &mut self,
+        target: (SessionId, AgentId),
+        before: u64,
+        page: Option<EventsPage>,
+    ) {
+        let is_open = self
+            .view
+            .as_ref()
+            .is_some_and(|view| (view.session_id, view.agent_id) == target);
+        let Some(page) = page.filter(|_| is_open) else {
+            if let Some(history) = self.input_histories.get_mut(&Some(target)) {
+                history.cancel_request(before);
+            }
+            return;
+        };
+        let current = self.composer.text().to_owned();
+        let (history, transcript) = self.input_history_mut();
+        let step = history.apply_older_page(before, page, transcript, &current);
+        self.apply_recall_step(step);
     }
 
     fn submit(&mut self) {

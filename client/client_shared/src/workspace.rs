@@ -40,6 +40,8 @@ pub enum TabKind {
     /// The makeup of the context sent for one model turn, identified by the
     /// agent event ID of its inference end.
     Context { turn: u64 },
+    /// The message board of the target's session.
+    Board,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tab {
@@ -377,6 +379,22 @@ impl Workspace {
         self.focus(id);
         id
     }
+    /// Show the message board of the target's session, reusing that session's
+    /// board tab whichever agent it was opened from.
+    pub fn open_board(&mut self, target: TranscriptTarget) -> ViewId {
+        let existing = self
+            .groups()
+            .iter()
+            .flat_map(|g| &g.tabs)
+            .filter(|t| t.target.session_id == target.session_id && t.kind == TabKind::Board)
+            .max_by_key(|t| (t.last_focused, t.id.0))
+            .map(|t| t.id);
+        let Some(id) = existing else {
+            return self.open_tab(target, TabKind::Board, true);
+        };
+        self.focus(id);
+        id
+    }
     /// Internal/future duplicate support; ordinary navigation must use `open`.
     pub fn open_duplicate(&mut self, target: TranscriptTarget, permanent: bool) -> ViewId {
         self.open_tab(target, TabKind::Transcript, permanent)
@@ -607,6 +625,19 @@ mod tests {
         saved.as_object_mut().unwrap().remove("kind");
         let restored: Tab = serde_json::from_value(saved).unwrap();
         assert_eq!(restored.kind, TabKind::Transcript);
+    }
+
+    #[test]
+    fn board_tabs_are_reused_per_session() {
+        let mut w = Workspace::default();
+        let transcript = w.open(target(1), false);
+        let board = w.open_board(target(1));
+        assert_ne!(board, transcript, "a board tab must not replace a preview");
+        assert_eq!(w.open_board(target(2)), board);
+        let mut other_session = target(1);
+        other_session.session_id = SessionId(2);
+        assert_ne!(w.open_board(other_session), board);
+        assert_eq!(w.open(target(1), false), transcript);
     }
 
     #[test]

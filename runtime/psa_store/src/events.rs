@@ -36,6 +36,8 @@ pub enum PrivateEvent {
     CodeModeSnapshot(Vec<u8>),
     /// Full codemode output when the model-facing result was truncated.
     CodeModeOutput(String),
+    /// The newest message board post the agent has read as new.
+    BoardCursor(u64),
 }
 
 impl std::fmt::Debug for PrivateEvent {
@@ -49,6 +51,7 @@ impl std::fmt::Debug for PrivateEvent {
                 .debug_struct("CodeModeOutput")
                 .field("len", &text.len())
                 .finish(),
+            Self::BoardCursor(post) => f.debug_tuple("BoardCursor").field(post).finish(),
         }
     }
 }
@@ -57,13 +60,15 @@ impl std::fmt::Debug for PrivateEvent {
 pub enum PrivateEventKind {
     CodeModeSnapshot,
     CodeModeOutput,
+    BoardCursor,
 }
 
 impl PrivateEvent {
-    fn kind(&self) -> PrivateEventKind {
+    pub fn kind(&self) -> PrivateEventKind {
         match self {
             Self::CodeModeSnapshot(_) => PrivateEventKind::CodeModeSnapshot,
             Self::CodeModeOutput(_) => PrivateEventKind::CodeModeOutput,
+            Self::BoardCursor(_) => PrivateEventKind::BoardCursor,
         }
     }
 }
@@ -109,6 +114,21 @@ async fn query_private_event(
         .fetch_optional(&mut *conn)
         .await?
         .map(PrivateEvent::CodeModeOutput),
+        PrivateEventKind::BoardCursor => sqlx::query_scalar::<_, i64>(
+            "SELECT c.post_id
+             FROM board_cursors c
+             JOIN events e ON e.event_pk = c.event_pk
+             WHERE e.agent_id = ? AND e.event_seq BETWEEN ? AND ?
+             ORDER BY e.event_seq DESC LIMIT 1",
+        )
+        .bind(owner)
+        .bind(lower)
+        .bind(upper)
+        .fetch_optional(&mut *conn)
+        .await?
+        .map(decode_integer)
+        .transpose()?
+        .map(PrivateEvent::BoardCursor),
     };
     Ok(event)
 }
@@ -250,18 +270,21 @@ impl WriteCursor {
                         .expect("public event has an attachment list");
                     if !matches!(event.kind, EventType::ToolResult(_)) {
                         return Err(DbError::InvalidInput(
-                            "codemode private events require a tool result".into(),
+                            "private events require a tool result".into(),
                         ));
                     }
-                    let (size, limit) = match private_event {
+                    let bounded = match private_event {
                         PrivateEvent::CodeModeSnapshot(snapshot) => {
-                            (snapshot.len(), MAX_CODEMODE_SNAPSHOT_BYTES)
+                            Some((snapshot.len(), MAX_CODEMODE_SNAPSHOT_BYTES))
                         }
                         PrivateEvent::CodeModeOutput(text) => {
-                            (text.len(), MAX_CODEMODE_OUTPUT_BYTES)
+                            Some((text.len(), MAX_CODEMODE_OUTPUT_BYTES))
                         }
+                        PrivateEvent::BoardCursor(_) => None,
                     };
-                    if size > limit {
+                    if let Some((size, limit)) = bounded
+                        && size > limit
+                    {
                         return Err(DbError::InvalidInput(format!(
                             "{:?} exceeds {} MiB",
                             private_event.kind(),
@@ -369,6 +392,13 @@ impl WriteCursor {
                         .bind(text.as_str())
                         .execute(&mut *savepoint)
                         .await?;
+                    }
+                    PrivateEvent::BoardCursor(post) => {
+                        sqlx::query("INSERT INTO board_cursors (event_pk, post_id) VALUES (?, ?)")
+                            .bind(result.last_insert_rowid())
+                            .bind(encode_integer(*post)?)
+                            .execute(&mut *savepoint)
+                            .await?;
                     }
                 }
             }

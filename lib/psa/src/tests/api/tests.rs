@@ -129,7 +129,10 @@ fn definitions_have_flat_wire_types_and_only_bundles() {
         BundleConfig::ExtraSystemPrompt {
             prompt: "Extra instructions".into(),
         },
-        BundleConfig::FileTools { read_only: false },
+        BundleConfig::FileTools {
+            read_only: false,
+            search: false,
+        },
         BundleConfig::StopWithoutTools,
     ];
     let definition = AgentDefinition {

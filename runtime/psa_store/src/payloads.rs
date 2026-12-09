@@ -273,6 +273,10 @@ pub(super) async fn insert_payload(
                 ToolId::ListSessions => "list_sessions",
                 ToolId::WebSearch => "web_search",
                 ToolId::WebExtract => "web_extract",
+                ToolId::PostMessage => "post_message",
+                ToolId::Ls => "ls",
+                ToolId::Grep => "grep",
+                ToolId::Find => "find",
             };
             let def = &value.definition;
             let parameters = serialize_json(&def.parameters)?;
@@ -599,6 +603,10 @@ pub(super) async fn load_payloads(
                 "list_sessions" => ToolId::ListSessions,
                 "web_search" => ToolId::WebSearch,
                 "web_extract" => ToolId::WebExtract,
+                "post_message" => ToolId::PostMessage,
+                "ls" => ToolId::Ls,
+                "grep" => ToolId::Grep,
+                "find" => ToolId::Find,
                 s => return Err(invalid(s)),
             },
             definition: api::ToolDefinition {

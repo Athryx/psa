@@ -1,4 +1,6 @@
-//! Session-scoped bundle progress tracking. Agent metadata and steering belong to core.
+//! Session-scoped messaging coordinator shared by the Subagents, DirectMessages,
+//! and MessageBoard bundles: tracks run progress for wait_message deadlock
+//! detection and reports finished children. Agent metadata and steering belong to core.
 use crate::{bundles::CleanupError, hooks::subagent_completion::SubagentCompletion};
 use actors::{Reply, UnboundedMailbox, UnboundedMailboxHandle};
 use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
@@ -22,17 +24,17 @@ type ResultValue = Result<Value, String>;
 const STARTING_GRACE: Duration = Duration::from_secs(2);
 
 #[cfg(test)]
-#[path = "../../tests/bundles/subagents/coordinator/tests.rs"]
+#[path = "../../tests/bundles/messaging/coordinator/tests.rs"]
 mod tests;
 
 #[derive(Clone)]
-pub struct SubagentCoordinator {
+pub struct SessionMessaging {
     session: SessionId,
     sessions: RuntimeHandle,
     sender: UnboundedMailboxHandle<Command>,
 }
 
-impl SessionLifecycleHook for SubagentCoordinator {
+impl SessionLifecycleHook for SessionMessaging {
     fn notify(&self, event: AgentLifecycleEvent) {
         let _ = self.sender.send(Command::Lifecycle(event));
     }
@@ -46,14 +48,14 @@ impl Drop for AbortTask {
 }
 
 pub(crate) struct CoordinatorRuntime {
-    handle: SubagentCoordinator,
+    handle: SessionMessaging,
     task: Option<AbortTask>,
 }
 
 impl CoordinatorRuntime {
     pub(crate) fn start(session: SessionId, sessions: RuntimeHandle) -> Self {
         let (sender, mailbox) = actors::unbounded_channel();
-        let handle = SubagentCoordinator {
+        let handle = SessionMessaging {
             session,
             sessions: sessions.clone(),
             sender,
@@ -65,7 +67,7 @@ impl CoordinatorRuntime {
         }
     }
 
-    pub(crate) fn handle(&self) -> SubagentCoordinator {
+    pub(crate) fn handle(&self) -> SessionMessaging {
         self.handle.clone()
     }
 
@@ -78,7 +80,7 @@ impl CoordinatorRuntime {
             Ok(result) => result.map_err(|error| CleanupError::new(error.to_string())),
             Err(_) => {
                 task.0.abort();
-                Err(CleanupError::new("Subagents shutdown timed out"))
+                Err(CleanupError::new("Session messaging shutdown timed out"))
             }
         }
     }
@@ -161,7 +163,7 @@ impl State {
         // Dropping jobs cancels RPCs; shutdown must never await a request back to
         // the manager that is waiting for this actor to exit.
         for (_, waiter) in self.waiters.drain() {
-            let _ = waiter.reply.send(Err("Subagents session closed".into()));
+            let _ = waiter.reply.send(Err("Session messaging closed".into()));
         }
     }
 
@@ -277,7 +279,7 @@ impl Drop for WaitGuard {
     }
 }
 
-impl SubagentCoordinator {
+impl SessionMessaging {
     pub(crate) fn begin_operation(&self) -> Result<OperationGuard, String> {
         let token = Uuid::new_v4();
         self.sender
@@ -292,8 +294,8 @@ impl SubagentCoordinator {
     pub(crate) async fn load_child_templates(
         &self,
         ids: &[psa::api::AgentDefinitionId],
-    ) -> Result<Vec<super::ChildTemplate>, String> {
-        super::templates::load_child_templates(&self.sessions, ids).await
+    ) -> Result<Vec<crate::bundles::subagents::ChildTemplate>, String> {
+        crate::bundles::subagents::templates::load_child_templates(&self.sessions, ids).await
     }
 
     /// Record that `agent` was sent a message, so waits do not report a
@@ -304,7 +306,7 @@ impl SubagentCoordinator {
 
     pub(crate) fn require_session(&self, session: SessionId) -> Result<(), String> {
         if session != self.session {
-            return Err("Subagents session mismatch".into());
+            return Err("Session messaging mismatch".into());
         }
         Ok(())
     }

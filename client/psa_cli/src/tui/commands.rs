@@ -8,9 +8,9 @@ use client_shared::{
     COMMANDS, CommandContext, CommandId, CommandMenu, Frontend, LocalServerStatus, MenuAction,
     MenuContext, RefreshAction, SandboxAction, ServerAction, agent_tree, build_command_menu,
     build_effort_config, build_root_model_menu, cache_hit_rate, group_digits,
-    local::LocalServerManager, token_difference,
+    local::LocalServerManager, parse_model_arguments, token_difference,
 };
-use llm_api::providers::{Effort, Model, ModelConfig};
+use llm_api::providers::{Effort, ModelConfig};
 use psa::api::{
     Agent, AgentCommand, AgentState, GoalCommand, ModelInfo, ModelKind, ModelUsage, Probe, Sandbox,
     Session, UpdateSession,
@@ -20,9 +20,16 @@ use std::sync::Arc;
 /// The `/info` panel's title, so per-model usage can fill it in later.
 const INFO_TITLE: &str = "Agent";
 
+/// The `/board` panel's title, so new posts can fill it in later.
+const BOARD_TITLE: &str = "Message board";
+
 pub const KEYS: &[(&str, &str)] = &[
     ("Enter", "send, or run the highlighted command"),
     ("Ctrl+J", "new line"),
+    (
+        "Up, Down",
+        "earlier messages and commands to this agent, back to the unsent text",
+    ),
     ("Tab", "complete a command or option"),
     ("Esc", "close a dialog, or interrupt the agent"),
     ("PgUp, PgDn, Ctrl+End, mouse wheel", "scroll the transcript"),
@@ -35,7 +42,10 @@ pub const KEYS: &[(&str, &str)] = &[
         "Alt+[, Alt+]",
         "previous or next agent in the session (Alt+, and Alt+. also work)",
     ),
-    ("Ctrl+C", "clear the input; twice to quit"),
+    (
+        "Ctrl+C",
+        "clear the input, keeping it for Up; quit when it is empty",
+    ),
     ("Tab in /settings", "switch between appearance and commands"),
     ("//text", "send text starting with a slash"),
 ];
@@ -46,9 +56,10 @@ impl App {
         id.is_available(self.command_context())
     }
 
-    /// The completion menu for the composer's text, unless it was dismissed.
+    /// The completion menu for the composer's text, unless it was dismissed or
+    /// the text is a recalled input.
     pub fn command_menu(&self) -> Option<CommandMenu> {
-        if self.completion.dismissed {
+        if self.completion.dismissed || self.is_input_recalled() {
             return None;
         }
         let root = self.draft.as_ref().map(|draft| &draft.root);
@@ -111,8 +122,11 @@ impl App {
         }
     }
 
+    /// Empty the input after submitting it.
     pub fn clear_composer(&mut self) {
         self.composer.clear();
+        let (history, transcript) = self.input_history_mut();
+        history.finish_submission(transcript);
         self.completion.reset();
         self.show_all_models = false;
     }
@@ -150,6 +164,12 @@ impl App {
                 self.network
                     .load_model_usage(view.session_id, view.agent_id);
             }
+            CommandId::Board => {
+                let session_id = self.view.as_ref().unwrap().session_id;
+                self.board = Some((session_id, client_shared::Board::default()));
+                self.show_panel(BOARD_TITLE, vec!["Loading…".into()]);
+                self.network.load_board(session_id);
+            }
             CommandId::PinnedModels => self.open_pin_picker(ModelKind::Chat),
             CommandId::PinnedDecisionModels => self.open_pin_picker(ModelKind::Decision),
             CommandId::Probes => self.network.show_probes(),
@@ -173,6 +193,10 @@ impl App {
             }
             CommandId::Goal => {
                 self.run_agent_command(AgentCommand::Goal(GoalCommand::parse(&arguments)));
+            }
+            CommandId::Resume => {
+                let view = self.view.as_ref().unwrap();
+                self.network.resume_session(view.session_id);
             }
             // Draft commands, handled above.
             CommandId::SelectAgent | CommandId::SelectProbe => {}
@@ -270,22 +294,14 @@ impl App {
         );
     }
 
-    /// Reached only when the menu was dismissed: a typed slug sets the model,
+    /// Reached only with the menu closed, by Esc or recall: a typed slug, with
+    /// or without an effort, sets the model;
     /// anything else reopens the menu with the text as its search.
     fn change_model(&mut self, arguments: &str) {
-        let model = Model::parse_slug(arguments).ok();
-        let Some(info) = model.and_then(|model| self.models.iter().find(|m| m.model == model))
-        else {
+        let config = parse_model_arguments(&self.models, self.session_model(), arguments);
+        let Some(config) = config else {
             self.composer.set_text(format!("/model {arguments}"));
             return;
-        };
-        let preferred = self
-            .session_model()
-            .map(|config| config.effort)
-            .unwrap_or(Effort::Medium);
-        let config = ModelConfig {
-            model: info.model.clone(),
-            effort: client_shared::choose_effort(info, preferred),
         };
         self.set_session_model(config);
     }
@@ -579,6 +595,26 @@ impl App {
         lines
     }
 
+    pub fn is_board_open(&self) -> bool {
+        matches!(&self.overlay, Some(Overlay::Panel { title, .. }) if title == BOARD_TITLE)
+    }
+
+    /// Show the board's posts in its open popup, or forget the board once the
+    /// popup has closed.
+    pub fn refresh_board_panel(&mut self) {
+        if !self.is_board_open() {
+            self.board = None;
+            return;
+        }
+        let Some((_, board)) = &self.board else {
+            return;
+        };
+        let lines = describe_board(board);
+        if let Some(Overlay::Panel { lines: shown, .. }) = &mut self.overlay {
+            *shown = lines;
+        }
+    }
+
     pub fn is_info_open(&self) -> bool {
         matches!(&self.overlay, Some(Overlay::Panel { title, .. }) if title == INFO_TITLE)
     }
@@ -789,6 +825,25 @@ pub fn describe_count(count: Option<u64>) -> String {
         Some(count) if count >= 1_000 => format!("{:.1}k", count as f64 / 1_000.0),
         Some(count) => count.to_string(),
     }
+}
+
+/// The board popup's lines: posts newest first, each a heading, its text
+/// indented, and a blank line.
+pub fn describe_board(board: &client_shared::Board) -> Vec<String> {
+    if !board.loaded {
+        return vec!["Loading…".into()];
+    }
+    if board.posts().is_empty() {
+        return vec!["No posts yet.".into()];
+    }
+    let mut lines = Vec::new();
+    for post in board.posts().iter().rev() {
+        lines.push(client_shared::describe_post_heading(post));
+        lines.extend(post.content.lines().map(|line| format!("  {line}")));
+        lines.push(String::new());
+    }
+    lines.pop();
+    lines
 }
 
 /// How long ago `time` was, such as `5m ago`.

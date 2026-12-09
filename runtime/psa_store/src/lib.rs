@@ -2,6 +2,7 @@
 
 mod agent_definitions;
 mod agents;
+mod board;
 mod cache_usage;
 mod configurations;
 mod error;
@@ -24,6 +25,7 @@ use std::{
 
 pub use agent_definitions::CreateAgentDefinition;
 pub use agents::{Agent, NewAgent};
+pub use board::{MAX_BOARD_PAGE, MAX_BOARD_POST_BYTES, NewBoardPost};
 pub use cache_usage::CacheTracking;
 pub use configurations::{AgentConfigGraph, SkillRegistration};
 pub use error::DbError;

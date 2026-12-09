@@ -6,11 +6,16 @@ pub(crate) mod codemode;
 mod edit;
 mod export_trace;
 mod file_ops;
+mod find;
 pub(crate) mod goal;
+mod grep;
 mod list_sessions;
+mod ls;
+pub(crate) mod messaging;
 mod read;
 mod record_result;
 mod reset_codemode;
+mod search_ops;
 pub(crate) mod subagents;
 mod web_extract;
 mod web_search;
@@ -21,12 +26,16 @@ pub use bash::{Bash, CloseBash, InteractBash};
 pub use codemode::CodeMode;
 pub use edit::Edit;
 pub use export_trace::ExportTrace;
+pub use find::Find;
 pub use goal::{SetGoal, SetGoalStatus};
+pub use grep::Grep;
 pub use list_sessions::ListSessions;
+pub use ls::Ls;
+pub use messaging::{PostMessage, SendMessage};
 pub use read::Read;
 pub use record_result::RecordResult;
 pub use reset_codemode::ResetCodeMode;
-pub use subagents::{CreateAgent, ListAgents, SendMessage, WaitMessage};
+pub use subagents::{CreateAgent, ListAgents, WaitMessage};
 pub use web_extract::WebExtract;
 pub use web_search::WebSearch;
 pub use write::Write;
@@ -53,6 +62,9 @@ pub fn tool_definition(id: ToolId) -> Option<ToolDefinition> {
         ToolId::Read => psa_agents::tools::Tool::tool_definition(&Read),
         ToolId::Edit => psa_agents::tools::Tool::tool_definition(&Edit),
         ToolId::Write => psa_agents::tools::Tool::tool_definition(&Write),
+        ToolId::Ls => psa_agents::tools::Tool::tool_definition(&Ls),
+        ToolId::Grep => psa_agents::tools::Tool::tool_definition(&Grep),
+        ToolId::Find => psa_agents::tools::Tool::tool_definition(&Find),
         ToolId::Bash => Bash::definition(),
         ToolId::InteractBash => InteractBash::definition(),
         ToolId::CloseBash => CloseBash::definition(),
@@ -66,5 +78,6 @@ pub fn tool_definition(id: ToolId) -> Option<ToolDefinition> {
         ToolId::ListSessions => ListSessions::definition(),
         ToolId::WebSearch => WebSearch::definition(),
         ToolId::WebExtract => WebExtract::definition(),
+        ToolId::PostMessage => PostMessage::definition(),
     })
 }

@@ -23,8 +23,10 @@ pub enum CommandId {
     SelectAgent,
     Refresh,
     Info,
+    Board,
     Compact,
     Goal,
+    Resume,
     Rename,
     Fork,
     Sandbox,
@@ -219,6 +221,15 @@ impl CommandSpec {
     }
 }
 
+/// The notice shown after `/resume` restarts `count` agents.
+pub fn describe_resumed(count: usize) -> String {
+    match count {
+        0 => "No interrupted agents to resume.".into(),
+        1 => "Resumed 1 agent.".into(),
+        count => format!("Resumed {count} agents."),
+    }
+}
+
 const GOAL_SUBCOMMANDS: &[Subcommand] = &[
     Subcommand {
         name: "pause",
@@ -337,6 +348,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         frontends: ALL_FRONTENDS,
     },
     CommandSpec {
+        id: CommandId::Board,
+        name: "board",
+        description: "Open this session's message board",
+        arguments: Arguments::None,
+        scope: CommandScope::Session,
+        transcript: TranscriptRecord::No,
+        frontends: ALL_FRONTENDS,
+    },
+    CommandSpec {
         id: CommandId::Compact,
         name: "compact",
         description: "Summarize this agent's older context now; optional focus instructions",
@@ -356,6 +376,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         }),
         scope: CommandScope::Agent,
         transcript: TranscriptRecord::Server,
+        frontends: ALL_FRONTENDS,
+    },
+    CommandSpec {
+        id: CommandId::Resume,
+        name: "resume",
+        description: "Resume every interrupted agent in this session",
+        arguments: Arguments::None,
+        scope: CommandScope::Agent,
+        transcript: TranscriptRecord::No,
         frontends: ALL_FRONTENDS,
     },
     CommandSpec {

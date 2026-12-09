@@ -248,3 +248,13 @@ fn selection_wraps_and_stays_in_range() {
     selection.reset();
     assert!(!selection.dismissed && selection.selected == 0);
 }
+
+#[test]
+fn resume_runs_on_agents_and_describes_how_many_resumed() {
+    assert!(CommandId::Resume.is_available(CommandContext::Agent));
+    assert!(!CommandId::Resume.is_available(CommandContext::DraftRoot));
+    assert_eq!(CommandId::Resume.spec().transcript, TranscriptRecord::No);
+    assert_eq!(describe_resumed(0), "No interrupted agents to resume.");
+    assert_eq!(describe_resumed(1), "Resumed 1 agent.");
+    assert_eq!(describe_resumed(3), "Resumed 3 agents.");
+}

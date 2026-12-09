@@ -1,5 +1,5 @@
-//! A minimal index of the user's messages, overlaid on a transcript's corner.
-//! Ticks stay visible; hovering or focusing them lists message previews.
+//! A minimal index of the user's messages and commands, overlaid on a
+//! transcript's corner. Ticks stay visible; hovering or focusing them lists previews.
 use client_shared::*;
 use dioxus::prelude::*;
 use llm_api::api::ContentBlock;
@@ -9,7 +9,7 @@ use psa::api::events::EventType;
 const MAX_ENTRIES: usize = 200;
 const PREVIEW_CHARS: usize = 96;
 
-/// A rough indication of message length, drawn as the width of its tick.
+/// A rough indication of input length, drawn as the width of its tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NavWeight {
     Short,
@@ -42,6 +42,15 @@ pub(crate) struct NavEntry {
     pub position: usize,
     pub preview: String,
     pub weight: NavWeight,
+    /// A slash command rather than a message.
+    pub command: bool,
+}
+
+fn truncate_preview(line: &str) -> String {
+    match line.char_indices().nth(PREVIEW_CHARS) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line.to_owned(),
+    }
 }
 
 fn build_preview(content: &[ContentBlock]) -> (String, NavWeight) {
@@ -58,10 +67,7 @@ fn build_preview(content: &[ContentBlock]) -> (String, NavWeight) {
     });
 
     let preview = match first_line {
-        Some(line) => match line.char_indices().nth(PREVIEW_CHARS) {
-            Some((end, _)) => format!("{}…", &line[..end]),
-            None => line.to_owned(),
-        },
+        Some(line) => truncate_preview(line),
         None if content.is_empty() => "(empty message)".to_owned(),
         None => "(attachment)".to_owned(),
     };
@@ -72,20 +78,27 @@ pub(crate) fn build_nav_entries(
     transcript: &Transcript,
     preferences: &UiPreferences,
 ) -> Vec<NavEntry> {
-    let ids = transcript.human_message_ids();
+    let ids = transcript.user_input_ids();
     ids[ids.len().saturating_sub(MAX_ENTRIES)..]
         .iter()
         .filter_map(|id| {
             let payload = transcript.row_payload(id)?;
-            let EventType::Message(message) = payload.kind() else {
-                return None;
+            let (preview, weight) = match payload.kind() {
+                EventType::Message(message) => build_preview(&message.content),
+                EventType::Command(command) => {
+                    let line = command.command_line();
+                    let first_line = line.lines().next().unwrap_or_default();
+                    let weight = NavWeight::from_text_bytes(line.len());
+                    (truncate_preview(first_line), weight)
+                }
+                _ => return None,
             };
-            let (preview, weight) = build_preview(&message.content);
             Some(NavEntry {
                 id: id.clone(),
                 position: transcript.display_position(id, preferences)?,
                 preview,
                 weight,
+                command: matches!(payload.kind(), EventType::Command(_)),
             })
         })
         .collect()
@@ -101,7 +114,7 @@ pub(crate) fn MessageNavigator(
         return rsx! {};
     }
     rsx! {
-        nav { class: "message-nav", "data-transcript-nav": "true", "aria-label": "Your messages",
+        nav { class: "message-nav", "data-transcript-nav": "true", "aria-label": "Your messages and commands",
             div { class: "message-nav-ticks", "aria-hidden": "true",
                 for entry in entries.iter() {
                     span { key: "{entry.position}", class: entry.weight.class(), "data-nav-index": entry.position }
@@ -110,7 +123,8 @@ pub(crate) fn MessageNavigator(
             div { class: "message-nav-list",
                 for entry in entries.iter().cloned() {
                     button {
-                        key: "{entry.position}", r#type: "button", "data-nav-index": entry.position,
+                        key: "{entry.position}", r#type: "button",
+                        class: if entry.command { "command" }, "data-nav-index": entry.position,
                         // Pointer use must not leave focus (and so the list) behind.
                         onmousedown: move |event| event.prevent_default(),
                         onclick: move |_| onjump.call(entry.id.clone()),
@@ -143,13 +157,19 @@ mod tests {
     }
 
     #[test]
-    fn entries_list_only_human_messages_with_display_positions_and_bounded_previews() {
+    fn entries_list_only_user_inputs_with_display_positions_and_bounded_previews() {
         let mut transcript = Transcript::new(SessionId(1), Some(AgentId(1)));
         let long = format!("\n  {}\nsecond line", "é".repeat(PREVIEW_CHARS + 20));
         for (id, kind) in [
             message(MessageType::System, "system"),
             message(MessageType::Human, "first question"),
             message(MessageType::Agent, "answer"),
+            EventType::Command(psa::api::events::CommandRecord {
+                name: "goal".into(),
+                args: "fix the tests\nthen stop".into(),
+                outcome: psa::api::CommandOutcome::Succeeded,
+                output: None,
+            }),
             message(MessageType::Human, &long),
             EventType::Message(Message {
                 content: Vec::new(),
@@ -173,14 +193,17 @@ mod tests {
             summary,
             [
                 (1, NavWeight::Short),
-                (3, NavWeight::Medium),
-                (4, NavWeight::Short)
+                (3, NavWeight::Short),
+                (4, NavWeight::Medium),
+                (5, NavWeight::Short)
             ]
         );
         assert_eq!(entries[0].preview, "first question");
-        assert_eq!(entries[1].preview.chars().count(), PREVIEW_CHARS + 1);
-        assert!(entries[1].preview.starts_with('é') && entries[1].preview.ends_with('…'));
-        assert_eq!(entries[2].preview, "(empty message)");
+        assert_eq!(entries[1].preview, "/goal fix the tests");
+        assert!(entries[1].command && !entries[0].command);
+        assert_eq!(entries[2].preview.chars().count(), PREVIEW_CHARS + 1);
+        assert!(entries[2].preview.starts_with('é') && entries[2].preview.ends_with('…'));
+        assert_eq!(entries[3].preview, "(empty message)");
     }
 
     #[test]

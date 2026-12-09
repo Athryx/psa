@@ -302,6 +302,11 @@ pub enum StreamMessage {
         /// Updated session, including its current published busy state.
         session: Session,
     },
+    /// Publishes a new post on the session's message board.
+    BoardPosted {
+        /// The committed post.
+        post: crate::api::BoardPost,
+    },
     /// Reports failure of an accepted asynchronous agent request.
     RequestFailed {
         /// Session containing the target agent.

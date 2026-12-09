@@ -514,6 +514,13 @@ fn Details() -> Element {
             dt{"Working directory"}dd{"{session.working_directory.display()}"}
             dt{"Probe"}dd{ProbeName{id:session.probe_id}}
             dt{"Project"}dd{if let Some(project) = &session.project_id { "{project}" } else { "Global" }}
+            dt{"Message board"}
+            dd{
+                button{class:"text-link",title:"Open this session's message board",
+                    onclick:move |_|ui.write().open_board(target),
+                    "Open board"
+                }
+            }
             dt{"Default model"}
             dd{title:"{session.model_config.model.provider.as_str()}/{session.model_config.model.api_name}",
                 crate::composer::ModelEffort{
@@ -649,7 +656,7 @@ fn Pane(group: TabGroup) -> Element {
                 // Dragging is handled in the browser by tab_drag.js.
                 div{key:"{tab.id.0}",class:format!("tab {} {}",if Some(tab.id)==group.active{"active"}else{""},if tab.preview{"preview"}else{""}),"data-tab-id":"{tab.id.0}",
                     button{class:"title",onclick:move |_|{ui.write().workspace.focus(tab.id);if tab.target.agent_id != crate::app::DRAFT_ROOT { ui.write().last_agents.insert(tab.target.session_id,tab.target.agent_id); } crate::app::request_composer_focus(ui);},ondoubleclick:move |_|ui.write().workspace.promote(tab.id),
-                        "{tab_title(&state,tab.target)}" if matches!(tab.kind, TabKind::Context { .. }) { " · context" }
+                        "{tab_label(&state,&tab)}"
                     }
                     if tab_is_running(&state, tab.target) { span { class:"tab-spinner", role:"img", "aria-label":"Agent running" } }
                     button{class:"close",title:"Close tab",onclick:move |_|{ui.write().workspace.close(tab.id);},"×"}
@@ -664,6 +671,7 @@ fn Pane(group: TabGroup) -> Element {
             match tab.kind {
                 TabKind::Transcript => rsx!{TranscriptView{key:"{tab.id.0}:{tab.target.session_id.0}:{tab.target.agent_id.0}",active:Some(tab.id)==group.active,tab:tab.clone()}},
                 TabKind::Context { turn } => rsx!{crate::context_view::ContextView{key:"{tab.id.0}:{tab.target.session_id.0}:{tab.target.agent_id.0}",target:tab.target,turn}},
+                TabKind::Board => rsx!{crate::board_view::BoardView{key:"{tab.id.0}:{tab.target.session_id.0}",target:tab.target}},
             }
         }}
         if active.is_none(){div{class:"empty","Select an agent to open a preview here."}}
@@ -762,13 +770,25 @@ fn tab_is_running(state: &Ui, target: TranscriptTarget) -> bool {
         })
 }
 
-fn tab_title(state: &Ui, target: TranscriptTarget) -> String {
-    let session = state
+fn tab_label(state: &Ui, tab: &Tab) -> String {
+    match tab.kind {
+        TabKind::Transcript => tab_title(state, tab.target),
+        TabKind::Context { .. } => format!("{} · context", tab_title(state, tab.target)),
+        TabKind::Board => format!("{} · board", session_title(state, tab.target.session_id)),
+    }
+}
+
+fn session_title(state: &Ui, session: SessionId) -> String {
+    state
         .sessions
         .iter()
-        .find(|s| s.id == target.session_id)
+        .find(|s| s.id == session)
         .map(|s| s.name.clone())
-        .unwrap_or_else(|| format!("Session {}", target.session_id.0));
+        .unwrap_or_else(|| format!("Session {}", session.0))
+}
+
+fn tab_title(state: &Ui, target: TranscriptTarget) -> String {
+    let session = session_title(state, target.session_id);
     if target.agent_id == crate::app::DRAFT_ROOT {
         return format!("{session} · Root");
     }

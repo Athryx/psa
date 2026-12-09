@@ -10,7 +10,10 @@ fn configured_defaults() -> AgentDefaults {
                 cwd: false,
                 skills: true,
             },
-            BundleConfig::FileTools { read_only: true },
+            BundleConfig::FileTools {
+                read_only: true,
+                search: false,
+            },
             BundleConfig::StopWithoutTools,
         ],
     }
@@ -137,7 +140,10 @@ fn file_tools_payloads_parse_read_only_and_unit_bundle_selection() {
     assert_eq!(
         config.bundles,
         vec![
-            BundleConfig::FileTools { read_only: false },
+            BundleConfig::FileTools {
+                read_only: false,
+                search: false
+            },
             BundleConfig::Bash
         ]
     );
@@ -147,7 +153,10 @@ fn file_tools_payloads_parse_read_only_and_unit_bundle_selection() {
     );
     assert_eq!(
         config.bundles,
-        vec![BundleConfig::FileTools { read_only: true }]
+        vec![BundleConfig::FileTools {
+            read_only: true,
+            search: false
+        }]
     );
     for bundles in [
         "['FileTools']",

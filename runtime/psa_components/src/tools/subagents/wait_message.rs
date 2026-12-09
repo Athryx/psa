@@ -1,6 +1,6 @@
-use super::{format_tool_output, require_coordinator};
+use crate::tools::messaging::{format_tool_output, require_messaging};
 use crate::{
-    bundles::subagents::SubagentCoordinator,
+    bundles::messaging::SessionMessaging,
     prompts,
     tools::{Tool, ToolOutput, typed_tool_execute},
 };
@@ -13,7 +13,10 @@ use std::time::Duration;
 #[serde(deny_unknown_fields)]
 struct WaitMessageArgs {
     /// Seconds, greater than zero and at most 600; defaults to 120.
-    #[serde(default, deserialize_with = "super::deserialize_present")]
+    #[serde(
+        default,
+        deserialize_with = "crate::tools::messaging::deserialize_present"
+    )]
     #[schemars(schema_with = "timeout_schema")]
     timeout: Option<f64>,
 }
@@ -21,10 +24,10 @@ fn timeout_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schem
     schemars::json_schema!({"type":"number","exclusiveMinimum":0,"maximum":600})
 }
 pub struct WaitMessage {
-    handle: SubagentCoordinator,
+    handle: SessionMessaging,
 }
 impl WaitMessage {
-    pub fn with_handle(handle: SubagentCoordinator) -> Self {
+    pub fn with_handle(handle: SessionMessaging) -> Self {
         Self { handle }
     }
     pub(crate) fn definition() -> ToolDefinition {
@@ -44,7 +47,7 @@ impl WaitMessage {
         if !timeout.is_finite() || timeout <= 0.0 || timeout > 600.0 {
             return ToolOutput::error(prompts::text("timeout must be >0 and <=600 seconds"));
         }
-        let handle = match require_coordinator(&self.handle, context) {
+        let handle = match require_messaging(&self.handle, context) {
             Ok(handle) => handle,
             Err(error) => return ToolOutput::error(prompts::text(error)),
         };

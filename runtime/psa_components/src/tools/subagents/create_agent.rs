@@ -1,6 +1,9 @@
-use super::{format_delivery_output, require_coordinator};
+use crate::tools::messaging::{format_delivery_output, require_messaging};
 use crate::{
-    bundles::subagents::{ChildTemplate, SubagentCoordinator, templates::select_template},
+    bundles::{
+        messaging::SessionMessaging,
+        subagents::{ChildTemplate, templates::select_template},
+    },
     prompts,
     tools::{Tool, ToolOutput, typed_tool_execute},
 };
@@ -29,12 +32,12 @@ struct CreateAgentArgs {
 }
 
 pub struct CreateAgent {
-    handle: SubagentCoordinator,
+    handle: SessionMessaging,
     templates: Arc<[ChildTemplate]>,
 }
 
 impl CreateAgent {
-    pub fn new(handle: SubagentCoordinator, templates: Arc<[ChildTemplate]>) -> Self {
+    pub fn new(handle: SessionMessaging, templates: Arc<[ChildTemplate]>) -> Self {
         Self { handle, templates }
     }
 
@@ -109,7 +112,7 @@ impl CreateAgent {
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
     ) -> ToolOutput {
-        let handle = match require_coordinator(&self.handle, context) {
+        let handle = match require_messaging(&self.handle, context) {
             Ok(handle) => handle,
             Err(error) => return ToolOutput::error(prompts::text(error)),
         };

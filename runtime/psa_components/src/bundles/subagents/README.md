@@ -9,8 +9,11 @@ Existing agents default to no subagent parent; legacy `psa.subagents/v1:` logs
 remain historical events and are neither read nor written for coordination.
 
 The session is the interaction boundary. `list_agents` lists direct children by
-default and the whole session with `all=true`. `send_message` targets any other
-agent in the session by unambiguous name. Child creation requires an explicit
+default and the whole session with `all=true`. `send_message` belongs to the
+separate DirectMessages bundle and targets any other agent in the session by
+unambiguous name. Both bundles share the session messaging coordinator in
+`bundles/messaging`, which tracks run progress for `wait_message` and sends
+completion reports. Child creation requires an explicit
 name from the caller's pinned `permitted_subagents` definitions. Names must be
 nonblank and session-unique at child creation; existing API-created root agents
 may have duplicate names, in which case name-based messaging rejects ambiguity.

@@ -227,7 +227,10 @@ async fn goal_commands_start_runs_and_leave_stopping_to_the_model() {
         Some("Goal running: Verify the release")
     );
     let first = harness.requests.recv().await.unwrap().to_string();
-    assert!(first.contains("The user set a goal"), "{first}");
+    assert!(
+        first.contains("The user set this goal using /goal"),
+        "{first}"
+    );
 
     // Pausing never stops the run; the model settles after the note.
     let pause = send_goal(
@@ -310,9 +313,9 @@ async fn goal_commands_start_runs_and_leave_stopping_to_the_model() {
     assert_eq!(
         notes,
         [
-            r#"The user set a goal: "Verify the release". Work on it until it is completed or blocked."#,
+            r#"The user set this goal using /goal, and it is already active: "Verify the release". Do not call set_goal for it. Work on it until it is completed or blocked, then report that with set_goal_status."#,
             r#"The user paused the goal: "Verify the release". Reason: Paused by the user. Stop working on it and wait until the user resumes it."#,
-            r#"The user resumed the goal: "Verify the release". Continue working on it until it is completed or blocked."#,
+            r#"The user resumed this goal using /goal, and it is active again: "Verify the release". Do not call set_goal for it. Continue working on it until it is completed or blocked, then report that with set_goal_status."#,
             r#"The user cleared the goal: "Verify the release". It is no longer active; stop working on it."#,
         ]
     );
@@ -370,13 +373,13 @@ async fn parallel_wait_then_create_receives_child_completion_and_keeps_agents_ad
     .await;
     let worker = harness
         .upsert_config(AgentConfig {
-            bundles: bundles([BundleConfig::Subagents]),
+            bundles: bundles([BundleConfig::Subagents, BundleConfig::DirectMessages]),
             ..agent_config("worker")
         })
         .await;
     let definition = harness
         .upsert_config(AgentConfig {
-            bundles: bundles([BundleConfig::Subagents]),
+            bundles: bundles([BundleConfig::Subagents, BundleConfig::DirectMessages]),
             subagents: wire::IncludedItems {
                 items: vec![worker.config_id.clone()],
                 ..Default::default()
@@ -564,7 +567,7 @@ async fn subagent_creation_checks_permitted_definitions_without_creating_a_child
         .await;
     let definition = harness
         .upsert_config(AgentConfig {
-            bundles: bundles([BundleConfig::Subagents]),
+            bundles: bundles([BundleConfig::Subagents, BundleConfig::DirectMessages]),
             subagents: wire::IncludedItems {
                 items: vec![worker.config_id.clone()],
                 ..Default::default()
@@ -625,7 +628,7 @@ async fn subagent_tools_list_and_message_unrelated_roots_in_the_same_session() {
     .await;
     let definition = harness
         .upsert_config(AgentConfig {
-            bundles: bundles([BundleConfig::Subagents]),
+            bundles: bundles([BundleConfig::Subagents, BundleConfig::DirectMessages]),
             ..agent_config("messenger")
         })
         .await;
@@ -691,5 +694,115 @@ async fn subagent_tools_list_and_message_unrelated_roots_in_the_same_session() {
         EventType::Message(message) if message.message_type == MessageType::Subagent
             && message.source.as_ref().map(|source| source.sender) == Some(parent.id)
             && text(&message.content) == "hello peer")));
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn board_posts_are_listed_and_delivered_only_to_mentioned_board_agents() {
+    let harness = Harness::start(vec![
+        Script::Calls(&[
+            ("quiet", "post_message", r#"{"message":"just posting"}"#),
+            (
+                "loud",
+                "post_message",
+                r#"{"message":"hello all","mentions":["everyone"]}"#,
+            ),
+        ]),
+        Script::Text,
+        Script::Text,
+    ])
+    .await;
+    let board = harness
+        .upsert_config(AgentConfig {
+            bundles: bundles([BundleConfig::MessageBoard]),
+            ..agent_config("board")
+        })
+        .await;
+    let session = create_session(&harness).await;
+    let create = |name: &str, config_id| CreateAgent {
+        model: None,
+        subagent_parent_id: None,
+        config_id,
+        name: name.into(),
+        interactive: false,
+        hidden: false,
+    };
+    let poster = harness
+        .client
+        .create_agent(session.id, &create("poster", board.config_id.clone()))
+        .await
+        .unwrap();
+    let reader = harness
+        .client
+        .create_agent(session.id, &create("reader", board.config_id.clone()))
+        .await
+        .unwrap();
+    let outsider = harness
+        .client
+        .create_agent(session.id, &create("outsider", config_id("default")))
+        .await
+        .unwrap();
+    harness.wait_stopped(session.id).await;
+    let mut stream = harness
+        .client
+        .stream_events(session.id, None, &Default::default(), None)
+        .await
+        .unwrap();
+    harness
+        .client
+        .submit_request(session.id, poster.id, &message(MessageDelivery::Steer))
+        .await
+        .unwrap();
+    harness.wait_stopped(session.id).await;
+
+    // Clients watching the session see each post as it is made.
+    let mut streamed = Vec::new();
+    while streamed.len() < 2 {
+        let message = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .message;
+        if let StreamMessage::BoardPosted { post } = message {
+            streamed.push(post.id);
+        }
+    }
+    assert_eq!(streamed, [1, 2]);
+
+    let posts = harness
+        .client
+        .list_board_posts(session.id, &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(posts.len(), 2);
+    assert!(posts.iter().all(|post| post.sender == poster.id));
+    let loud = posts.iter().find(|post| post.everyone).unwrap();
+    assert_eq!(loud.content, "hello all");
+
+    let client = &harness.client;
+    let received = |agent| async move {
+        client
+            .list_events(session.id, Some(agent), &Default::default())
+            .await
+            .unwrap()
+            .events
+            .into_iter()
+            .filter_map(|event| match event.event.kind {
+                EventType::Message(message) if message.message_type == MessageType::Subagent => {
+                    Some(text(&message.content))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        received(reader.id).await,
+        vec![format!(
+            "[Board post #{}, mentioning everyone]\nhello all",
+            loud.id
+        )]
+    );
+    assert!(received(outsider.id).await.is_empty());
     harness.close().await;
 }

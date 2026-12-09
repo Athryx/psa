@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MAX(post_id) FROM board_posts WHERE session_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "MAX(post_id)",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "bb2e865f41aa7342004a1bf16f5bcdadcceb7577b0b20cf28b12dedbe30c00b9"
+}

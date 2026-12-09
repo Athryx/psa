@@ -18,6 +18,7 @@ async fn native_tool_definitions_round_trip_through_persistence_and_reopen() {
         ToolId::SetGoalStatus,
         ToolId::CreateAgent,
         ToolId::SendMessage,
+        ToolId::PostMessage,
         ToolId::WaitMessage,
         ToolId::ListAgents,
         ToolId::AskQuestion,

@@ -1,6 +1,6 @@
 use super::{Bundle, CleanupError, InstallError, Installer};
 use crate::codemode_functions::ToolFunction;
-use crate::tools::{Edit, Read, Write};
+use crate::tools::{Edit, Find, Grep, Ls, Read, Write};
 use psa_agents::Agent;
 use psa_store::Session;
 
@@ -9,11 +9,12 @@ use psa_store::Session;
 #[derive(Default)]
 pub struct FileToolsBundle {
     read_only: bool,
+    search: bool,
 }
 
 impl FileToolsBundle {
-    pub fn new(read_only: bool) -> Self {
-        Self { read_only }
+    pub fn new(read_only: bool, search: bool) -> Self {
+        Self { read_only, search }
     }
 }
 
@@ -30,6 +31,14 @@ impl Bundle for FileToolsBundle {
     ) -> Result<(), InstallError> {
         installer.add_tool(Read)?;
         installer.add_codemode_function(ToolFunction::new(Read))?;
+        if self.search {
+            installer.add_tool(Ls)?;
+            installer.add_tool(Grep)?;
+            installer.add_tool(Find)?;
+            installer.add_codemode_function(ToolFunction::new(Ls))?;
+            installer.add_codemode_function(ToolFunction::new(Grep))?;
+            installer.add_codemode_function(ToolFunction::new(Find))?;
+        }
         if self.read_only {
             return Ok(());
         }

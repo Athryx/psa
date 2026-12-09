@@ -511,3 +511,29 @@ test('disposal removes input, selection, and keyboard listeners', () => {
     input.dispatch('keydown', { key: 'Enter' });
     assert.equal(input.packets.length, before);
 });
+
+test('arrows reach input history only at the edges of the text', () => {
+    const { create } = fixture();
+    const input = create('', '', {}, { config: { history: true } });
+    const captured = key => input.dispatch('keydown', { key }).defaultPrevented;
+    assert.equal(captured('ArrowDown'), false);
+    assert.equal(captured('ArrowUp'), true);
+    assert.equal(input.last().key, 'ArrowUp');
+
+    // A recalled command steps through history instead of opening its menu.
+    input.controller.mutate(input.mutation(input.last().snapshot, '/model x', 1, { recalled: true }));
+    assert.equal(captured('ArrowUp'), true);
+    assert.equal(captured('ArrowDown'), true);
+    assert.equal(captured('Tab'), false);
+    input.node.setSelectionRange(3, 3, 'none');
+    assert.equal(captured('ArrowUp'), false, 'the caret moves between lines');
+    assert.equal(captured('ArrowDown'), false);
+
+    input.edit('/model');
+    assert.equal(captured('Tab'), true, 'editing reopens the menu');
+    input.edit('a draft');
+    assert.equal(captured('ArrowUp'), false);
+    input.node.setSelectionRange(0, 0, 'none');
+    assert.equal(captured('ArrowUp'), true);
+    assert.equal(input.dispatch('keydown', { key: 'ArrowUp', shiftKey: true }).defaultPrevented, false);
+});

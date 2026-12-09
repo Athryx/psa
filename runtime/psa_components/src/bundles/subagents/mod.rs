@@ -1,28 +1,26 @@
-//! Named, asynchronous children sharing a session-owned resource coordinator.
-mod coordinator;
+//! Named, asynchronous children sharing the session messaging coordinator.
 pub(crate) mod templates;
-pub(crate) use coordinator::CoordinatorRuntime;
-pub use coordinator::SubagentCoordinator;
 pub(crate) use templates::ChildTemplate;
 
 use super::{
-    Bundle, CleanupError, HookStage, InstallError, Installer, session::SessionBundleHandle,
+    Bundle, CleanupError, HookStage, InstallError, Installer, messaging::SessionMessaging,
+    session::SessionBundleHandle,
 };
 use crate::codemode_functions::ToolFunction;
 use crate::hooks::subagent_identity::SubagentIdentity;
-use crate::tools::subagents::{CreateAgent, ListAgents, SendMessage, WaitMessage};
+use crate::tools::subagents::{CreateAgent, ListAgents, WaitMessage};
 use psa_agents::Agent;
 use psa_store::Session;
 use std::sync::Arc;
 
 pub struct SubagentsBundle {
-    handle: SubagentCoordinator,
+    handle: SessionMessaging,
     templates: Arc<[ChildTemplate]>,
 }
 impl SubagentsBundle {
     pub fn with_session(session: &SessionBundleHandle) -> Self {
         Self {
-            handle: session.subagents(),
+            handle: session.messaging(),
             templates: Arc::default(),
         }
     }
@@ -51,11 +49,8 @@ impl Bundle for SubagentsBundle {
                 self.templates.clone(),
             )))?;
         }
-        installer.add_tool(SendMessage::with_handle(handle.clone()))?;
         installer.add_tool(WaitMessage::with_handle(handle.clone()))?;
         installer.add_tool(ListAgents::with_handle(handle.clone()))?;
-        installer
-            .add_codemode_function(ToolFunction::new(SendMessage::with_handle(handle.clone())))?;
         installer
             .add_codemode_function(ToolFunction::new(WaitMessage::with_handle(handle.clone())))?;
         installer.add_codemode_function(ToolFunction::new(ListAgents::with_handle(handle)))?;

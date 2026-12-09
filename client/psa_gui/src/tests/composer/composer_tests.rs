@@ -866,3 +866,54 @@ fn picker_options_tab_complete_to_their_typed_command_form() {
     );
     assert!(completions("/goal fix it").is_empty());
 }
+
+#[tokio::test]
+async fn arrows_recall_recorded_inputs_and_enter_runs_a_recalled_command() {
+    use psa::api::events::{CommandRecord, EventType, Message, MessageType};
+    let (mut dom, textarea) = mount();
+    let target = TranscriptTarget {
+        session_id: SessionId(1),
+        agent_id: AgentId(2),
+    };
+    let mut transcript = Transcript::new(target.session_id, Some(target.agent_id));
+    let command = CommandRecord {
+        name: "model".into(),
+        args: "openrouter/beta high".into(),
+        outcome: CommandOutcome::Succeeded,
+        output: None,
+    };
+    for (id, kind) in [
+        EventType::Message(Message::text(MessageType::Human, "hello")),
+        EventType::Command(command),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        transcript.apply(StreamMessage::Upsert {
+            pending: PendingEvent {
+                id: format!("{id}").into(),
+                revision: 1,
+                session_id: target.session_id,
+                agent_id: target.agent_id,
+                kind,
+            },
+        });
+    }
+    let mut ui = composer_ui(&dom);
+    dom.in_scope(ScopeId::APP, || {
+        ui.write().transcripts.insert(target, transcript.into());
+    });
+    flush_dom(&mut dom);
+
+    key(&mut dom, textarea, Key::ArrowUp);
+    assert_eq!(composer_draft(&dom), "/model openrouter/beta high");
+    let html = dioxus_ssr::render(&dom);
+    assert!(!html.contains("aria-label=\"Slash commands\""), "{html}");
+    key(&mut dom, textarea, Key::ArrowUp);
+    assert_eq!(composer_draft(&dom), "hello");
+    key(&mut dom, textarea, Key::ArrowDown);
+    assert_eq!(composer_draft(&dom), "/model openrouter/beta high");
+
+    key(&mut dom, textarea, Key::Enter);
+    assert!(composer_draft(&dom).is_empty(), "the exact choice runs");
+}

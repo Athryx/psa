@@ -8,15 +8,15 @@ use super::{
     theme::Palette,
 };
 use client_shared::{
-    CommandContext, CommandSelection, ConnectionSettings, LocalServerManager, Transcript,
-    agent_status,
+    CommandContext, CommandSelection, ConnectionSettings, Frontend, InputHistory,
+    LocalServerManager, Transcript, agent_status,
 };
 use psa::api::{
     Agent, AgentContextState, AgentId, AgentState, ClientQueryId, ClientQueryRequest, EventsPage,
     ModelInfo, ModelUsage, Probe, Sandbox, Session, SessionId, StreamMessage,
 };
 use ratatui::layout::Rect;
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tokio::task::JoinHandle;
 
 pub enum AppEvent {
@@ -47,6 +47,11 @@ pub enum AppEvent {
     Stream {
         generation: u64,
         message: StreamMessage,
+    },
+    /// Every post of a session's board, for `/board`.
+    BoardLoaded {
+        session_id: SessionId,
+        posts: Vec<psa::api::BoardPost>,
     },
     Connection {
         generation: u64,
@@ -84,6 +89,14 @@ pub enum AppEvent {
     ModelUsage {
         agent_id: AgentId,
         usage: Vec<ModelUsage>,
+    },
+    /// An agent's events before a cursor, for input recall; `None` when they
+    /// could not be loaded.
+    OlderInputs {
+        session_id: SessionId,
+        agent_id: AgentId,
+        before: u64,
+        page: Option<EventsPage>,
     },
     /// A message may not have been delivered; offer its text again.
     SendFailed(String),
@@ -237,9 +250,16 @@ pub struct App {
     pub choosing_root_model: bool,
     pub composer: Composer,
     pub completion: CommandSelection,
+    /// Up/Down recall per agent, and `None` for new sessions. Kept while other
+    /// agents are open, since cleared text exists only here.
+    pub input_histories: HashMap<Option<(SessionId, AgentId)>, InputHistory>,
+    /// Stands in for a new session's transcript, which has nothing to recall.
+    empty_transcript: Transcript,
     /// `/model` lists every model, not just pinned ones.
     pub show_all_models: bool,
     pub overlay: Option<Overlay>,
+    /// The board the `/board` popup shows, kept current while it is open.
+    pub board: Option<(SessionId, client_shared::Board)>,
     pub message: Option<StatusMessage>,
     /// Transcript lines scrolled up from the bottom; 0 follows new output.
     pub scroll: usize,
@@ -257,8 +277,6 @@ pub struct App {
     pub quit: bool,
     /// Printed after the terminal is restored.
     pub exit_message: Option<String>,
-    /// Ctrl-C was pressed once with an empty input.
-    pub quit_armed: bool,
     /// Questions the user closed without answering; Ctrl-Q reopens them.
     pub dismissed_queries: Vec<ClientQueryId>,
     pub tick: u64,
@@ -288,8 +306,11 @@ impl App {
             choosing_root_model: false,
             composer: Composer::default(),
             completion: CommandSelection::default(),
+            input_histories: HashMap::new(),
+            empty_transcript: Transcript::new(SessionId(0), None),
             show_all_models: false,
             overlay: None,
+            board: None,
             message: None,
             scroll: 0,
             page_height: 10,
@@ -299,7 +320,6 @@ impl App {
             details: false,
             quit: false,
             exit_message: None,
-            quit_armed: false,
             dismissed_queries: Vec::new(),
             tick: 0,
             generation: 0,
@@ -350,6 +370,30 @@ impl App {
 
     pub fn set_error(&mut self, message: impl Into<String>) {
         self.message = Some(StatusMessage::Error(message.into()));
+    }
+
+    /// The open agent's input history, with the transcript it recalls from.
+    pub fn input_history_mut(&mut self) -> (&mut InputHistory, &Transcript) {
+        let (target, transcript) = match &self.view {
+            Some(view) => (Some((view.session_id, view.agent_id)), &view.transcript),
+            None => (None, &self.empty_transcript),
+        };
+        let history = self
+            .input_histories
+            .entry(target)
+            .or_insert_with(|| InputHistory::new(Frontend::Tui));
+        (history, transcript)
+    }
+
+    /// Whether the input is a recalled entry, unedited.
+    pub fn is_input_recalled(&self) -> bool {
+        let target = self
+            .view
+            .as_ref()
+            .map(|view| (view.session_id, view.agent_id));
+        self.input_histories
+            .get(&target)
+            .is_some_and(|history| history.is_recalled(self.composer.text()))
     }
 
     /// Reload the open agent after its transcript missed a streamed update.
@@ -483,10 +527,28 @@ impl App {
                 view.connection = "live".into();
                 self.open_pending_question();
             }
+            AppEvent::BoardLoaded { session_id, posts } => {
+                if let Some((board_session, board)) = &mut self.board
+                    && *board_session == session_id
+                {
+                    board.merge_posts(posts);
+                    board.loaded = true;
+                }
+                self.refresh_board_panel();
+            }
             AppEvent::Stream {
                 generation,
                 message,
             } => {
+                if let StreamMessage::BoardPosted { post } = &message {
+                    if let Some((board_session, board)) = &mut self.board
+                        && *board_session == post.session_id
+                    {
+                        board.merge_posts([post.clone()]);
+                    }
+                    self.refresh_board_panel();
+                    return;
+                }
                 let Some(view) = self.view.as_mut().filter(|v| v.generation == generation) else {
                     return;
                 };
@@ -541,6 +603,12 @@ impl App {
                     }
                 }
             }
+            AppEvent::OlderInputs {
+                session_id,
+                agent_id,
+                before,
+                page,
+            } => self.apply_older_inputs((session_id, agent_id), before, page),
             AppEvent::SendFailed(text) => {
                 if self.composer.is_empty() {
                     self.composer.set_text(text);

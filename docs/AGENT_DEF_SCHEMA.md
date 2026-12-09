@@ -86,13 +86,14 @@ enum ModelSelection {
 enum EffortSelection { Fixed(Effort), Parent, Global }
 
 enum BundleConfig {
-    Bash, Subagents, CodeMode, Traces, StopWithoutTools,
+    Bash, Subagents, DirectMessages, MessageBoard, CodeMode, Traces, StopWithoutTools,
     Startup { base_prompt: bool, project_context: bool, cwd: bool, skills: bool },
     ExtraSystemPrompt { prompt: String },
-    FileTools { read_only: bool },
+    FileTools { read_only: bool, search: bool },
     Goal { interactive_only: bool },
     AskQuestion { interactive_only: bool },
     TypedResult { schema: ToolSchema, max_retries: u32 },
+    Review { model: ModelSelection, prompt: Option<String>, max_rejections: u32 },
     DecisionModels { models: Vec<DecisionModelSelection>, first_model_default: bool },
     Compaction { reserve_tokens: u64, keep_recent_tokens: u64, context_window: Option<u64> },
     WebSearch { backend: WebSearchBackend },
@@ -139,10 +140,11 @@ definitions, or server defaults.
 `ToolId` remains a tool identity enum, not a construction selector.
 `FileTools { read_only }`
 requires a payload: `{"FileTools":{"read_only":true}}` installs only Read;
-false or omission inside the payload installs Read, Edit, and Write.
+false or omission inside the payload also installs Edit and Write. `"search": true`
+adds Ls, Grep, and Find; it defaults to false and is omitted from output when false.
 Bare `"FileTools"` is invalid. TOML uses
 `{ FileTools = { read_only = true } }` in the bundle array.
-`BundleConfig` also selects `Bash`, `Subagents`,
+`BundleConfig` also selects `Bash`, `Subagents`, `DirectMessages`, `MessageBoard`,
 `Goal { interactive_only }`, and `AskQuestion { interactive_only }`.
 The latter two require payload objects: `{"Goal":{"interactive_only":true}}` or
 `{"AskQuestion":{"interactive_only":true}}`. An omitted flag inside either payload
@@ -161,6 +163,10 @@ with Goal and the `StopWithoutTools` bundle, including default-inherited
 bundles; an explicit bundle list replaces the defaults.
 See [durable results](AGENT_RESULTS.md) for validation, retry limits, typed
 configuration helpers, and retrieval.
+`Review { model, prompt, max_rejections }` is the completion policy in which a
+hidden reviewer agent approves completion; all fields are optional (`model`
+defaults to `Global`, `max_rejections` to three). It is incompatible with the
+other completion modes. See [reviewed completion](GOALS_AND_SUBAGENTS.md#reviewed-completion).
 `DecisionModels { models, first_model_default }` installs the help-only CodeMode
 functions `list_decision_models()` and `await decide(model, state, questions)`.
 `models` is an ordered list of `{"Fixed": "provider/model"}`, `"Global"` (the
@@ -250,7 +256,7 @@ The server's `config.toml` can supply fallbacks shared by TOML files and API inp
 
 ```toml
 [agent_defaults]
-bundles = [{ Startup = {} }, { FileTools = { read_only = false } }, "Bash", "Subagents", "StopWithoutTools"]
+bundles = [{ Startup = {} }, { FileTools = { read_only = false } }, "Bash", "Subagents", "DirectMessages", "StopWithoutTools"]
 ```
 
 An omitted `bundles` field inherits the entire configured default list; an

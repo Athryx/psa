@@ -70,6 +70,7 @@ impl InputSnapshot {
             text,
             selection: None,
             focus: false,
+            recalled: false,
         }
     }
 }
@@ -82,6 +83,9 @@ pub(crate) struct InputMutation {
     /// None deliberately puts the initiating editor's caret at the end.
     pub selection: Option<InputSelection>,
     pub focus: bool,
+    /// An input history entry: until it is edited, the arrow keys continue
+    /// through history instead of moving the caret or a command menu.
+    pub recalled: bool,
 }
 
 /// A command always carries the value/selection read at native keydown time.
@@ -289,7 +293,7 @@ pub(crate) fn BrowserInput(
             })
             .collect();
         let config = serde_json::json!({
-            "commands": commands,
+            "commands": commands, "history": composer && !root_commands,
             "mount": mount, "draft_key": draft_key, "initial_value": mount_initial,
             "mutation": mutation, "fallback_sequence": last_snapshot.peek().revision.sequence,
             "fallback_text": last_snapshot.peek().text,

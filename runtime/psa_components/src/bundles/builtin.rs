@@ -2,9 +2,9 @@
 
 use super::{
     AskQuestionBundle, BashBundle, CodeModeBundle, CompactionBundle, DecisionModelsBundle,
-    DynBundle, ExtraSystemPromptBundle, FileToolsBundle, GoalBundle, InstallError,
-    InstalledComponents, StartupBundle, StopWithoutToolsBundle, SubagentsBundle, TracesBundle,
-    TypedResultBundle, WebSearchBundle,
+    DirectMessagesBundle, DynBundle, ExtraSystemPromptBundle, FileToolsBundle, GoalBundle,
+    InstallError, InstalledComponents, MessageBoardBundle, ReviewBundle, StartupBundle,
+    StopWithoutToolsBundle, SubagentsBundle, TracesBundle, TypedResultBundle, WebSearchBundle,
     session::{SessionBundleHandle, SessionBundleResources},
     subagents::ChildTemplate,
     validate_completion_config,
@@ -31,8 +31,8 @@ impl BuiltinComponents {
         Self { secrets }
     }
 
-    /// Construct the owner for one bundle configuration. Subagents and
-    /// DecisionModels need the session's shared resources.
+    /// Construct the owner for one bundle configuration. The messaging bundles
+    /// and DecisionModels need the session's shared resources.
     pub fn build_bundle(
         &self,
         config: &BundleConfig,
@@ -55,7 +55,9 @@ impl BuiltinComponents {
             BundleConfig::ExtraSystemPrompt { prompt } => {
                 Box::new(ExtraSystemPromptBundle::new(prompt.clone()))
             }
-            BundleConfig::FileTools { read_only } => Box::new(FileToolsBundle::new(*read_only)),
+            BundleConfig::FileTools { read_only, search } => {
+                Box::new(FileToolsBundle::new(*read_only, *search))
+            }
             BundleConfig::Bash => Box::new(BashBundle::new()),
             BundleConfig::CodeMode => Box::new(CodeModeBundle::new()),
             BundleConfig::Goal { interactive_only } => Box::new(GoalBundle::new(*interactive_only)),
@@ -66,6 +68,15 @@ impl BuiltinComponents {
                 schema,
                 max_retries,
             } => Box::new(TypedResultBundle::new(schema.clone(), *max_retries)?),
+            BundleConfig::Review {
+                model,
+                prompt,
+                max_rejections,
+            } => Box::new(ReviewBundle::new(
+                model.clone(),
+                prompt.clone(),
+                *max_rejections,
+            )),
             BundleConfig::Subagents => {
                 let resources = resources.ok_or_else(|| {
                     InstallError::new("Subagents requires session bundle resources")
@@ -73,6 +84,18 @@ impl BuiltinComponents {
                 let mut bundle = SubagentsBundle::with_session(resources);
                 bundle.set_child_templates(child_templates.to_vec());
                 Box::new(bundle)
+            }
+            BundleConfig::DirectMessages => {
+                let resources = resources.ok_or_else(|| {
+                    InstallError::new("DirectMessages requires session bundle resources")
+                })?;
+                Box::new(DirectMessagesBundle::with_session(resources))
+            }
+            BundleConfig::MessageBoard => {
+                let resources = resources.ok_or_else(|| {
+                    InstallError::new("MessageBoard requires session bundle resources")
+                })?;
+                Box::new(MessageBoardBundle::with_session(resources))
             }
             BundleConfig::Compaction {
                 reserve_tokens,
@@ -136,7 +159,7 @@ async fn load_child_templates(
         return Ok(Vec::new());
     }
     resources
-        .subagents()
+        .messaging()
         .load_child_templates(&definition.permitted_subagents)
         .await
         .map_err(InstallError::new)
@@ -177,11 +200,13 @@ pub fn validate_bundles(bundles: &[BundleConfig]) -> Result<(), String> {
     validate_completion_config(bundles).map_err(|error| error.to_string())
 }
 
-fn uses_subagents(definition: &AgentDefinition) -> bool {
-    definition
-        .bundles
-        .iter()
-        .any(|bundle| bundle.id() == BundleId::Subagents)
+fn uses_messaging(definition: &AgentDefinition) -> bool {
+    definition.bundles.iter().any(|bundle| {
+        matches!(
+            bundle.id(),
+            BundleId::Subagents | BundleId::DirectMessages | BundleId::MessageBoard
+        )
+    })
 }
 
 impl ComponentFactory for BuiltinComponents {
@@ -198,13 +223,13 @@ impl ComponentFactory for BuiltinComponents {
         require_command_support(definition, interactive, command)
     }
 
-    /// Subagents and their parents share the session coordinator.
+    /// Messaging agents, and children of Subagents parents, share the session coordinator.
     fn needs_session_components(
         &self,
         definition: &AgentDefinition,
         parent: Option<&AgentDefinition>,
     ) -> bool {
-        uses_subagents(definition) || parent.is_some_and(uses_subagents)
+        uses_messaging(definition) || parent.is_some_and(uses_messaging)
     }
 
     fn start_session(

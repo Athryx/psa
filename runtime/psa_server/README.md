@@ -62,7 +62,7 @@ effort = "Medium"
 
 # Optional fallback bundles for API/TOML agents that omit `bundles`.
 [agent_defaults]
-bundles = [{ Startup = {} }, { FileTools = { read_only = false } }, "Bash", "Subagents", { Goal = { interactive_only = true } }, { Compaction = {} }]
+bundles = [{ Startup = {} }, { FileTools = { read_only = false } }, "Bash", "Subagents", "DirectMessages", { Goal = { interactive_only = true } }, { Compaction = {} }]
 ```
 
 A newly generated configuration also writes two global agent files to
@@ -414,7 +414,8 @@ payload. See [compaction](../../docs/COMPACTION.md) for behavior and limitations
 
 Runs can produce one durable `EventType::Result`: text through ordinary
 `StopWithoutTools` or inactive Goal completion, or JSON through
-`TypedResult { schema: ToolSchema, max_retries }`. These completion modes are
+`TypedResult { schema: ToolSchema, max_retries }`, or text approved by a hidden
+reviewer agent through `Review { model, prompt, max_rejections }`. These completion modes are
 mutually incompatible, including inherited default hooks. Configuring none is
 allowed but provides no automatic completion or Result. An interactive-only Goal
 bundle falls back to `StopWithoutTools` on noninteractive agents.
@@ -509,8 +510,9 @@ Unknown extra configuration/creation JSON fields are rejected.
 Normalized configs and snapshots persist ordered `bundles`; omitted input
 inherits server defaults, while explicit `[]` selects no bundles.
 `BundleConfig::FileTools { read_only: false }`
-installs Read, Edit, and Write; true installs only Read. FileTools requires a
-payload, with `read_only` defaulting to false inside it; bare `"FileTools"` is
+installs Read, Edit, and Write; true installs only Read. `search: true` adds Ls,
+Grep, and Find. FileTools requires a
+payload, with both flags defaulting to false inside it; bare `"FileTools"` is
 invalid. JSON uses `{"FileTools":{"read_only":true}}`, and TOML bundle entries
 use `{ FileTools = { read_only = true } }`. `BundleConfig::Bash`
 installs `Bash`, `InteractBash`, and `CloseBash`. `BundleConfig::CodeMode`

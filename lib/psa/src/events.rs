@@ -469,6 +469,8 @@ impl Feed {
                 self.stream = None;
                 return None;
             }
+            // Board posts are not transcript updates.
+            StreamMessage::BoardPosted { .. } => return None,
             StreamMessage::Upsert { pending } => {
                 self.pending.insert(pending.id.clone(), pending.clone());
                 EventUpdate::Pending(pending)

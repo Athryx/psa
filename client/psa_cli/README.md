@@ -33,8 +33,10 @@ as the desktop client: `/model` (pinned models and the current one, with a
 | --- | --- |
 | `/sessions`, `/new` | Open a recent session, or start a new one in the open session's probe and directory |
 | `/select agent`, `/select probe` | Before the first message: the root agent, or the probe to start on |
+| `/board` | The session's message board in a popup, newest post first, updated as agents post |
 | `/agents`, `/info` | The session's details and its agents to switch to, or the agent's details and token usage, broken down as in the desktop client |
 | `/model`, `/effort`, `/rename`, `/fork`, `/compact`, `/goal`, `/sandbox` | As in the desktop client; `/rename` without a name opens an input with the current one |
+| `/resume` | Resume every interrupted agent in the session with a short harness message to continue |
 | `/refresh config\|agents\|models` | Reload the server's `config.toml` and `auth.toml`, rescan agent and skill configurations, or refetch the model catalog |
 | `/settings`, `/help` | Settings; `/help` opens their commands and keys tab |
 | `/pinned-models`, `/pinned-decision-models` | Every model of that kind; Enter pins or unpins the highlighted one. Pins are stored on the server. |
@@ -48,6 +50,12 @@ yellow when interrupted. Alt+[ and Alt+] open the previous and next agent, and
 the list scrolls, with ‹ and › marking agents past either end. Terminals that
 send Alt+[ as an escape sequence (without the kitty keyboard protocol, as in
 tmux by default) can use Alt+, and Alt+. instead.
+
+Up and Down go through the messages and commands already sent to the agent,
+then back to the unsent text. They come from the agent's recorded transcript, so
+they include earlier runs and other clients. Ctrl+C clears the input and keeps
+the cleared text as the newest entry, only until the TUI closes; with an empty
+input it quits.
 
 While the agent works, the input's › becomes a spinner. Ctrl+J inserts a new line. Esc interrupts a running agent, Ctrl+O shows everything (thinking, harness and
 system messages, logs, statuses, full tool output) regardless of settings, and
