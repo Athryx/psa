@@ -134,10 +134,14 @@ pub struct Sandbox {
     pub created_at: OffsetDateTime,
 }
 
+/// Maximum sandbox name length in bytes.
+pub const MAX_SANDBOX_NAME_LEN: usize = 255;
+
 /// Whether a sandbox name is usable in container names and probe labels:
-/// 1-64 ASCII letters, digits, `-`, `_` or `.`, not starting with `-` or `.`.
+/// 1 to [`MAX_SANDBOX_NAME_LEN`] ASCII letters, digits, `-`, `_` or `.`, not
+/// starting with `-` or `.`.
 pub fn is_valid_sandbox_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
+    (1..=MAX_SANDBOX_NAME_LEN).contains(&name.len())
         && !name.starts_with(['-', '.'])
         && name
             .chars()
@@ -156,6 +160,15 @@ pub struct ListSandboxes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sandbox_names_are_bounded_by_the_maximum_length() {
+        assert!(is_valid_sandbox_name(&"x".repeat(MAX_SANDBOX_NAME_LEN)));
+        assert!(!is_valid_sandbox_name(
+            &"x".repeat(MAX_SANDBOX_NAME_LEN + 1)
+        ));
+        assert!(!is_valid_sandbox_name(""));
+    }
 
     #[test]
     fn create_request_defaults_to_starting_with_server_image() {

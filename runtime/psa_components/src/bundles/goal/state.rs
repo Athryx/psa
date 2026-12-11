@@ -281,7 +281,7 @@ pub struct GoalHandle {
     shared: Arc<Shared>,
 }
 
-pub(super) struct Runtime {
+pub(crate) struct Runtime {
     handle: GoalHandle,
 }
 impl Runtime {

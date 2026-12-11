@@ -185,7 +185,10 @@ fn build_request(fields: &DraftStore<Field>, rows: &[MountRow]) -> Result<Create
     if let Some(name) = &name
         && !psa::api::is_valid_sandbox_name(name)
     {
-        return Err("Names use up to 64 letters, digits, '-', '_' or '.'".into());
+        return Err(format!(
+            "Names use up to {} letters, digits, '-', '_' or '.', not starting with '-' or '.'",
+            psa::api::MAX_SANDBOX_NAME_LEN
+        ));
     }
 
     let mut mounts = Vec::with_capacity(rows.len());

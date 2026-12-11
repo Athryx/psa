@@ -1320,16 +1320,24 @@ async fn non_retryable_provider_errors_interrupt_without_retrying() {
         .unwrap();
     harness.requests.recv().await.unwrap();
     harness.wait_stopped(session.id).await;
-    assert_eq!(
-        harness
-            .client
-            .get_agent(session.id, agent.id)
-            .await
-            .unwrap()
-            .state,
-        AgentState::Interrupted
-    );
+    let stored = harness
+        .client
+        .get_agent(session.id, agent.id)
+        .await
+        .unwrap();
+    assert_eq!(stored.state, AgentState::Interrupted);
     assert!(harness.requests.try_recv().is_err());
+
+    // An error status means nothing was generated: zero usage, not unknown.
+    let mut cursor = harness.db.read().await.unwrap();
+    let events = cursor.load_all_events(agent.id).await.unwrap();
+    let usage = events.iter().find_map(|event| match &event.kind {
+        EventType::InferenceResultEnd(end) => Some(&end.usage),
+        _ => None,
+    });
+    assert_eq!(usage, Some(&api::Usage::zero()));
+    assert_eq!(stored.usage.total_tokens, Some(0));
+    cursor.close().await.unwrap();
     harness.close().await;
 }
 

@@ -467,3 +467,30 @@ async fn committed_calls_get_not_run_results_when_interrupted_before_execution()
     cursor.close().await.unwrap();
     db.close().await;
 }
+
+#[test]
+fn duplicate_call_ids_are_renamed_before_persisting() {
+    let call = |id: &str| HistoryItem {
+        kind: HistoryItemKind::ToolCall(api::ToolCall {
+            call_id: id.into(),
+            name: "bash".into(),
+            arguments: "{}".into(),
+        }),
+        metadata: Default::default(),
+    };
+    let ids = |items: &[HistoryItem]| -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|item| match &item.kind {
+                HistoryItemKind::ToolCall(call) => Some(call.call_id.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let history = [call("a"), call("a~2")];
+    let mut items = vec![call("a"), call("b"), call("b"), call("c")];
+
+    rename_duplicate_call_ids(&history, &mut items);
+
+    assert_eq!(ids(&items), ["a~3", "b", "b~2", "c"]);
+}

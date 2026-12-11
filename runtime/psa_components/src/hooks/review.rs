@@ -1,11 +1,13 @@
-//! The Review completion policy: when the agent replies without tool calls, a
-//! hidden reviewer agent with read-only file tools decides whether it is done.
+//! The Review completion policy: goal mode in which a hidden reviewer agent with
+//! read-only file tools decides whether a running goal is complete, each time
+//! the agent replies without tool calls.
 use super::{Hook, HookError, stop_without_tools::build_text_completion_events};
-use llm_api::api::{ContentBlock, Outcome, StopReason};
+use crate::bundles::goal::{GoalHandle, GoalOperation, GoalStatus, load_goal_state};
+use llm_api::api::{Outcome, StopReason};
 use psa::api::{
     AgentDefinitionId, AgentEffort, AgentModel, AgentResult, BundleConfig, EffortSelection,
     ModelSelection,
-    events::{Event, EventId, EventType, Log, Message, MessageType, StatusChange},
+    events::{Event, EventId, EventType, Log, Message},
 };
 use psa_agents::{
     AgentState, NewAgent, agent_context::AgentContext, cancellation::Cancellation,
@@ -19,15 +21,15 @@ use tokio::sync::Mutex;
 
 const MARKER_NAMESPACE: &str = "psa.review";
 const MARKER_VERSION: u32 = 1;
-/// Budget for the request and reply text given to the reviewer, each.
+/// Budget for the goal and reply text given to the reviewer, each.
 const MAX_REVIEW_INPUT_BYTES: usize = 30_000;
 const REVIEWER_RESULT_RETRIES: u32 = 3;
 
-const REVIEWER_SYSTEM_PROMPT: &str = "You are a reviewer agent. Another agent, working in this same directory, has stopped and claims it is finished. Your first message gives the request it was working on and its final reply.
+const REVIEWER_SYSTEM_PROMPT: &str = "You are a reviewer agent. Another agent, working in this same directory, has stopped and claims it is finished. Your first message gives the goal it was working on and its final reply.
 
-Decide independently whether the request has actually been completed correctly. Do not trust the agent's claims: inspect the files yourself with your read-only tools (read, ls, grep, find). You cannot modify anything, and you must not try to finish the work yourself.
+Decide independently whether the goal has actually been completed correctly. Do not trust the agent's claims: inspect the files yourself with your read-only tools (read, ls, grep, find). You cannot modify anything, and you must not try to finish the work yourself.
 
-Approve only when the work fully satisfies the request. Otherwise reject it, with specific, actionable feedback: what is missing or wrong, where, and how you checked. The agent receives your feedback and continues working, so write it to the agent.
+Approve only when the work fully achieves the goal. Otherwise reject it, with specific, actionable feedback: what is missing or wrong, where, and how you checked. The agent receives your feedback and continues working, so write it to the agent.
 
 When you have decided, call record_result with your verdict and feedback.";
 
@@ -35,7 +37,7 @@ When you have decided, call record_result with your verdict and feedback.";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReviewVerdict {
-    /// `approved` when the request is fully and correctly completed; otherwise `rejected`.
+    /// `approved` when the goal is fully and correctly completed; otherwise `rejected`.
     verdict: Verdict,
     /// For a rejection, what is missing or wrong and how you checked, written to the
     /// agent. For an approval, a short summary of what you verified.
@@ -64,16 +66,20 @@ struct Reviewers {
     definition: Option<(AgentModel, AgentDefinitionId)>,
 }
 
+/// Reviews final replies while a goal is running; the Review bundle also
+/// installs the `/goal` command handler over the same goal state.
 #[derive(Clone)]
 pub struct ReviewHook {
     settings: Arc<ReviewSettings>,
+    goals: GoalHandle,
     reviewers: Arc<Mutex<Reviewers>>,
 }
 
 impl ReviewHook {
-    pub(crate) fn new(settings: ReviewSettings) -> Self {
+    pub(crate) fn new(settings: ReviewSettings, goals: GoalHandle) -> Self {
         Self {
             settings: Arc::new(settings),
+            goals,
             reviewers: Arc::default(),
         }
     }
@@ -100,22 +106,23 @@ impl ReviewHook {
             return Ok(());
         }
 
-        let events = context.load_all_events().await?;
-        let run = RunHistory::replay(&events);
-        let Some(run_start) = run.run_start else {
+        // Without a running goal, a final reply settles the run as usual.
+        let completion = build_text_completion_events(&response.items);
+        let state = load_goal_state(context).await?;
+        let Some(goal) = state.goal.clone().filter(|_| state.is_running()) else {
+            context.save_events(&completion).await?;
             return Ok(());
         };
+
         // A restarted worker must not review the same reply twice.
-        if response.start.id <= run_start || run.reviewed.contains(&response.start.id) {
+        let history = ReviewHistory::replay(&context.load_all_events().await?, state.generation);
+        if history.reviewed.contains(&response.start.id) {
             return Ok(());
         }
-
-        let completion = build_text_completion_events(&response.items);
         let EventType::Result(AgentResult::Text(reply)) = &completion[0].kind else {
             unreachable!("text completion starts with its text result");
         };
-        let request = collect_request(&events);
-        let input = build_review_message(&request, reply, &run.feedback);
+        let input = build_review_message(&goal, reply, &history.feedback);
 
         let review = self.review(context, input, cancellation).await;
         if cancellation.is_cancelled() {
@@ -124,49 +131,82 @@ impl ReviewHook {
         let marker = |verdict: Option<&ReviewVerdict>| ReviewMarker {
             namespace: MARKER_NAMESPACE.into(),
             version: MARKER_VERSION,
-            run_start,
+            generation: state.generation,
             inference_start: response.start.id,
             verdict: verdict.map(|verdict| verdict.verdict),
             feedback: verdict.map(|verdict| verdict.feedback.clone()),
         };
 
-        let updates = match review {
+        let (status, reason, marker) = match review {
             Ok(verdict) if verdict.verdict == Verdict::Approved => {
-                let mut updates = vec![marker(Some(&verdict)).into_event(false)];
-                updates.extend(completion);
-                updates
+                let reason = Some(verdict.feedback.trim())
+                    .filter(|feedback| !feedback.is_empty())
+                    .unwrap_or("Approved by the reviewer.")
+                    .to_owned();
+                (
+                    GoalStatus::Completed,
+                    reason,
+                    marker(Some(&verdict)).into_event(false),
+                )
             }
-            Ok(verdict) if run.rejections >= u64::from(self.settings.max_rejections) => vec![
-                marker(Some(&verdict)).into_event(true),
-                NewEvent::new(EventType::StatusChange(StatusChange {
-                    new_status: AgentState::Interrupted,
-                    reason: Some(format!(
-                        "The reviewer rejected the work {} times. Last feedback: {}",
-                        run.rejections + 1,
-                        verdict.feedback.trim()
-                    )),
-                })),
-            ],
-            Ok(verdict) => vec![
-                marker(Some(&verdict)).into_event(false),
-                NewEvent::new(EventType::Message(Message::harness(
+            Ok(verdict) if history.rejections >= u64::from(self.settings.max_rejections) => {
+                let count = history.rejections + 1;
+                let reason = format!(
+                    "The reviewer rejected the work {count} {}. Last feedback: {}",
+                    if count == 1 { "time" } else { "times" },
+                    verdict.feedback.trim()
+                );
+                (
+                    GoalStatus::Blocked,
+                    reason,
+                    marker(Some(&verdict)).into_event(true),
+                )
+            }
+            Ok(verdict) => {
+                let note = Message::harness(
                     format!(
                         "A reviewer checked your work and did not accept it yet. Reviewer feedback:\n\n{}\n\nAddress the feedback, then reply without tool calls when you are done; your work will be reviewed again.",
                         verdict.feedback.trim()
                     ),
                     "Review rejected",
-                ))),
-            ],
+                );
+                context
+                    .save_events(&[
+                        marker(Some(&verdict)).into_event(false),
+                        NewEvent::new(EventType::Message(note)),
+                    ])
+                    .await?;
+                return Ok(());
+            }
             Err(error @ (HookError::Database(_) | HookError::Agent(_))) => return Err(error),
-            Err(error) => vec![
+            Err(error) => (
+                GoalStatus::Blocked,
+                format!("The review could not be completed: {error}"),
                 marker(None).into_event(true),
-                NewEvent::new(EventType::StatusChange(StatusChange {
-                    new_status: AgentState::Interrupted,
-                    reason: Some(format!("The review could not be completed: {error}")),
-                })),
-            ],
+            ),
         };
-        context.save_events(&updates).await?;
+
+        // Completing or blocking the goal settles this run with the reply, as in
+        // goal mode; a blocked goal stays paused until the user resumes it.
+        let blocked_note = (status == GoalStatus::Blocked).then(|| {
+            NewEvent::new(EventType::Message(Message::harness(
+                format!("The goal is blocked and paused until the user resumes it. {reason}"),
+                "Goal blocked",
+            )))
+        });
+        let operation = GoalOperation::Status {
+            status,
+            reason: Some(reason),
+        };
+        self.goals
+            .execute_with(operation, context, cancellation, |_, _| {
+                let mut events = vec![marker];
+                events.extend(blocked_note);
+                events.extend(completion);
+                events
+            })
+            .await
+            .map_err(RuntimeError::Invalid)?;
         Ok(())
     }
 
@@ -314,56 +354,15 @@ fn parse_verdict(result: AgentResult) -> Result<ReviewVerdict, HookError> {
     })
 }
 
-/// Text of the messages that make up the agent's current request: human and
-/// agent-to-agent messages since its last completed result.
-fn collect_request(events: &[Event]) -> String {
-    let since = events
-        .iter()
-        .rposition(|event| matches!(event.kind, EventType::Result(_)))
-        .map_or(0, |index| index + 1);
-    let messages: Vec<String> = events[since..]
-        .iter()
-        .filter_map(|event| match &event.kind {
-            EventType::Message(message)
-                if matches!(
-                    message.message_type,
-                    MessageType::Human | MessageType::Subagent
-                ) =>
-            {
-                Some(extract_text(&message.content))
-            }
-            _ => None,
-        })
-        .filter(|text| !text.trim().is_empty())
-        .collect();
-    messages.join("\n\n")
-}
-
-fn extract_text(content: &[ContentBlock]) -> String {
-    content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text(text) => Some(text.text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn build_review_message(request: &str, reply: &str, earlier_feedback: &[String]) -> String {
-    let request = if request.trim().is_empty() {
-        "(no request text was found)"
-    } else {
-        request
-    };
+fn build_review_message(goal: &str, reply: &str, earlier_feedback: &[String]) -> String {
     let reply = if reply.trim().is_empty() {
         "(the agent's final reply was empty)"
     } else {
         reply
     };
     let mut message = format!(
-        "Review whether the agent has finished the request below.\n\n<request>\n{}\n</request>\n\n<final_reply>\n{}\n</final_reply>",
-        crate::prompts::truncate_middle(request, MAX_REVIEW_INPUT_BYTES),
+        "Review whether the agent has completed the goal below.\n\n<goal>\n{}\n</goal>\n\n<final_reply>\n{}\n</final_reply>",
+        crate::prompts::truncate_middle(goal, MAX_REVIEW_INPUT_BYTES),
         crate::prompts::truncate_middle(reply, MAX_REVIEW_INPUT_BYTES),
     );
     if !earlier_feedback.is_empty() {
@@ -374,7 +373,7 @@ fn build_review_message(request: &str, reply: &str, earlier_feedback: &[String])
             .collect::<Vec<_>>()
             .join("\n");
         message.push_str(&format!(
-            "\n\nEarlier reviews in this run rejected the work with this feedback; check whether it has been addressed:\n<earlier_feedback>\n{}\n</earlier_feedback>",
+            "\n\nEarlier reviews of this goal rejected the work with this feedback; check whether it has been addressed:\n<earlier_feedback>\n{}\n</earlier_feedback>",
             crate::prompts::truncate_middle(&feedback, MAX_REVIEW_INPUT_BYTES)
         ));
     }
@@ -386,7 +385,8 @@ fn build_review_message(request: &str, reply: &str, earlier_feedback: &[String])
 struct ReviewMarker {
     namespace: String,
     version: u32,
-    run_start: EventId,
+    /// The reviewed goal's generation; every goal change starts a new one.
+    generation: u64,
     inference_start: EventId,
     /// `None` when the review itself failed.
     verdict: Option<Verdict>,
@@ -402,50 +402,37 @@ impl ReviewMarker {
     }
 }
 
-/// The current run, replayed from the agent's events.
+/// Reviews of the current goal generation, replayed from the agent's events.
+/// Setting, resuming, or replacing the goal starts a new generation, so the
+/// rejection budget resets with it.
 #[derive(Debug, Default)]
-struct RunHistory {
-    run_start: Option<EventId>,
-    /// Replies already reviewed in this run, by inference start.
+struct ReviewHistory {
+    /// Replies already reviewed, by inference start.
     reviewed: Vec<EventId>,
     rejections: u64,
     feedback: Vec<String>,
 }
 
-impl RunHistory {
-    fn replay(events: &[Event]) -> Self {
+impl ReviewHistory {
+    fn replay(events: &[Event], generation: u64) -> Self {
         let mut history = Self::default();
-        let mut status = AgentState::Idle;
         for event in events {
-            match &event.kind {
-                EventType::StatusChange(change) => {
-                    if change.new_status == AgentState::Running && status != AgentState::Running {
-                        history = Self {
-                            run_start: Some(event.id),
-                            ..Self::default()
-                        };
-                    }
-                    status = change.new_status;
-                }
-                // A result ends its run, even at a fork cut before its Idle event.
-                EventType::Result(_) => status = AgentState::Idle,
-                EventType::Log(log) => {
-                    let Ok(marker) = serde_json::from_str::<ReviewMarker>(&log.message) else {
-                        continue;
-                    };
-                    if marker.namespace != MARKER_NAMESPACE
-                        || marker.version != MARKER_VERSION
-                        || history.run_start != Some(marker.run_start)
-                    {
-                        continue;
-                    }
-                    history.reviewed.push(marker.inference_start);
-                    if marker.verdict == Some(Verdict::Rejected) {
-                        history.rejections += 1;
-                        history.feedback.extend(marker.feedback);
-                    }
-                }
-                _ => {}
+            let EventType::Log(log) = &event.kind else {
+                continue;
+            };
+            let Ok(marker) = serde_json::from_str::<ReviewMarker>(&log.message) else {
+                continue;
+            };
+            if marker.namespace != MARKER_NAMESPACE
+                || marker.version != MARKER_VERSION
+                || marker.generation != generation
+            {
+                continue;
+            }
+            history.reviewed.push(marker.inference_start);
+            if marker.verdict == Some(Verdict::Rejected) {
+                history.rejections += 1;
+                history.feedback.extend(marker.feedback);
             }
         }
         history

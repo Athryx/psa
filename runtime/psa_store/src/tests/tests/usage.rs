@@ -129,14 +129,20 @@ async fn cacheable_input_counts_input_repeated_within_each_context() {
     assert_eq!(agent_now.usage, usage);
     assert_eq!(cursor.backfill_cache_tracking().await.unwrap(), 0);
 
-    // An unreported input leaves the count unknown.
+    // A request without reported input, or that reported nothing, leaves
+    // tracking unchanged; the next request still repeats the last known input.
     let mut unreported = reported(10);
     unreported.input_tokens = None;
     let updated = cursor
-        .add_events(agent.id, &[result(unreported)])
+        .add_events(
+            agent.id,
+            &[result(unreported), result(Usage::default()), cached(90, 0)],
+        )
         .await
         .unwrap();
-    assert_eq!(updated.new_cache.unwrap().cacheable_input_tokens, None);
+    let tracked = updated.new_cache.unwrap();
+    assert_eq!(tracked.cacheable_input_tokens, Some(260 + 80));
+    assert_eq!(tracked.previous_input_tokens, Some(90));
     cursor.rollback().await.unwrap();
     db.close().await;
 }
@@ -375,7 +381,7 @@ fn unreported_compaction() -> NewEvent {
 }
 
 #[tokio::test]
-async fn unreported_compaction_usage_keeps_totals_known_and_poisoned_totals_are_repaired() {
+async fn unreported_usage_keeps_totals_known_and_poisoned_totals_are_repaired() {
     let (_dir, db, _session, agent) = fixture().await;
     let mut cursor = db.write().await.unwrap();
     cursor
@@ -383,6 +389,7 @@ async fn unreported_compaction_usage_keeps_totals_known_and_poisoned_totals_are_
             agent.id,
             &[
                 result(reported(3)),
+                result(Usage::default()),
                 NewEvent::new(EventType::NewContext),
                 unreported_compaction(),
                 result(reported(5)),
@@ -390,35 +397,43 @@ async fn unreported_compaction_usage_keeps_totals_known_and_poisoned_totals_are_
         )
         .await
         .unwrap();
-    let usage = cursor.get_agent(agent.id).await.unwrap().usage;
+    let stored = cursor.get_agent(agent.id).await.unwrap();
+    let usage = stored.usage;
     assert_eq!(usage.input_tokens, Some(8));
     assert_eq!(usage.total_tokens, Some(8));
+    assert_eq!(stored.cache.cacheable_input_tokens, Some(0));
     assert_eq!(
         super::super::queries::usage_at(
             cursor.connection(),
             agent.id,
-            psa::api::events::EventId(4)
+            psa::api::events::EventId(5)
         )
         .await
         .unwrap(),
         usage
     );
 
-    // Totals stored before the fix lost every count after a compaction.
+    // Totals stored before the fix lost every count after such a call.
     let poisoned = llm_api::api::Usage {
         input_tokens: None,
         output_tokens: None,
         total_tokens: None,
         ..usage.clone()
     };
+    let poisoned_cache = CacheTracking {
+        cacheable_input_tokens: None,
+        previous_input_tokens: None,
+    };
     sqlx::query("UPDATE agents SET usage = ? WHERE id = ?")
-        .bind(serde_json::to_string(&poisoned).unwrap())
+        .bind(super::super::cache_usage::encode_stored_usage(&poisoned, poisoned_cache).unwrap())
         .bind(agent.id.0 as i64)
         .execute(cursor.connection())
         .await
         .unwrap();
     assert_eq!(cursor.repair_unknown_usage().await.unwrap(), 1);
-    assert_eq!(cursor.get_agent(agent.id).await.unwrap().usage, usage);
+    let repaired = cursor.get_agent(agent.id).await.unwrap();
+    assert_eq!(repaired.usage, usage);
+    assert_eq!(repaired.cache, stored.cache);
     assert_eq!(cursor.repair_unknown_usage().await.unwrap(), 0);
     cursor.rollback().await.unwrap();
     db.close().await;

@@ -127,22 +127,23 @@ impl AgentContextState {
             }
             EventType::Model(config) => self.model_config = Some(config.clone()),
             EventType::Compaction(_) => self.context_tokens = None,
+            // A failed or cancelled request, or one that reported no usage,
+            // left the context as it was: keep the last known size.
             EventType::InferenceResultEnd(end) => {
-                self.context_tokens = if matches!(
+                if !matches!(
                     end.outcome,
                     llm_api::api::Outcome::Completed { .. }
                         | llm_api::api::Outcome::Incomplete { .. }
                 ) {
-                    end.usage.total_tokens.or_else(|| {
-                        Some(
-                            end.usage
-                                .input_tokens?
-                                .saturating_add(end.usage.output_tokens?),
-                        )
-                    })
-                } else {
-                    None
-                };
+                    return;
+                }
+                let usage = &end.usage;
+                let tokens = usage
+                    .total_tokens
+                    .or_else(|| Some(usage.input_tokens?.saturating_add(usage.output_tokens?)));
+                if tokens.is_some() {
+                    self.context_tokens = tokens;
+                }
             }
             _ => {}
         }

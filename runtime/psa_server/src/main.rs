@@ -14,7 +14,7 @@ async fn main() -> Result<(), StartupError> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "psa_server=info,psa_shared=warn".into()),
+                .unwrap_or_else(|_| "warn,psa_server=info,psa_agents=info".into()),
         )
         .init();
     match Cli::parse().command {

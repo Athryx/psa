@@ -12,6 +12,13 @@ pub const CHUNK_SIZE: usize = 64 * 1024;
 /// Maximum number of concurrent operations on one probe connection.
 pub const MAX_OPERATIONS: usize = 128;
 
+/// Maximum length in bytes of an advertised hostname, OS, or architecture name.
+pub const MAX_METADATA_NAME_LEN: usize = 1024;
+/// Maximum length in bytes of a probe's display label.
+pub const MAX_LABEL_LEN: usize = 4096;
+/// Maximum length in bytes of an advertised path; Linux's `PATH_MAX`.
+pub const MAX_METADATA_PATH_LEN: usize = 4096;
+
 /// A server URL a probe cannot connect to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("server URL must be an HTTP(S) or WS(S) URL without credentials, query, or fragment")]
@@ -63,17 +70,17 @@ impl std::fmt::Display for ProbeId {
 pub struct ProbeMetadata {
     /// Persistent probe identifier.
     pub id: ProbeId,
-    /// Nonempty hostname, at most 255 bytes.
+    /// Nonempty hostname, at most [`MAX_METADATA_NAME_LEN`] bytes.
     pub hostname: String,
-    /// Nonempty operating-system name, at most 64 bytes.
+    /// Nonempty operating-system name, at most [`MAX_METADATA_NAME_LEN`] bytes.
     pub os: String,
-    /// Nonempty CPU architecture name, at most 64 bytes.
+    /// Nonempty CPU architecture name, at most [`MAX_METADATA_NAME_LEN`] bytes.
     pub architecture: String,
-    /// Optional display label, at most 1024 bytes.
+    /// Optional display label, at most [`MAX_LABEL_LEN`] bytes.
     pub label: Option<String>,
-    /// Absolute UTF-8 probe data directory, at most 4096 bytes.
+    /// Absolute UTF-8 probe data directory, at most [`MAX_METADATA_PATH_LEN`] bytes.
     pub data_dir: PathBuf,
-    /// Optional absolute UTF-8 home directory, at most 4096 bytes.
+    /// Optional absolute UTF-8 home directory, at most [`MAX_METADATA_PATH_LEN`] bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_dir: Option<String>,
     /// Whether this probe shares the server's filesystem (advertised from config.toml).
@@ -106,17 +113,17 @@ impl ProbeMetadata {
     /// Check metadata length limits and require absolute UTF-8 directory paths.
     pub fn validate(&self) -> Result<(), String> {
         if self.hostname.is_empty()
-            || self.hostname.len() > 255
+            || self.hostname.len() > MAX_METADATA_NAME_LEN
             || self.os.is_empty()
-            || self.os.len() > 64
+            || self.os.len() > MAX_METADATA_NAME_LEN
             || self.architecture.is_empty()
-            || self.architecture.len() > 64
-            || self.label.as_ref().is_some_and(|s| s.len() > 1024)
+            || self.architecture.len() > MAX_METADATA_NAME_LEN
+            || self.label.as_ref().is_some_and(|s| s.len() > MAX_LABEL_LEN)
             || !self.data_dir.is_absolute()
             || self.data_dir.to_str().is_none()
-            || self.data_dir.as_os_str().len() > 4096
+            || self.data_dir.as_os_str().len() > MAX_METADATA_PATH_LEN
             || self.home_dir.as_ref().is_some_and(|home| {
-                home.len() > 4096
+                home.len() > MAX_METADATA_PATH_LEN
                     || home.contains('\0')
                     || !std::path::Path::new(home).is_absolute()
             })

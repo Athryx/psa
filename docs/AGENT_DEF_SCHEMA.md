@@ -163,8 +163,9 @@ with Goal and the `StopWithoutTools` bundle, including default-inherited
 bundles; an explicit bundle list replaces the defaults.
 See [durable results](AGENT_RESULTS.md) for validation, retry limits, typed
 configuration helpers, and retrieval.
-`Review { model, prompt, max_rejections }` is the completion policy in which a
-hidden reviewer agent approves completion; all fields are optional (`model`
+`Review { model, prompt, max_rejections }` is goal mode in which a hidden reviewer
+agent approves goal completion; it handles `/goal` commands like Goal. All fields
+are optional (`model`
 defaults to `Global`, `max_rejections` to three). It is incompatible with the
 other completion modes. See [reviewed completion](GOALS_AND_SUBAGENTS.md#reviewed-completion).
 `DecisionModels { models, first_model_default }` installs the help-only CodeMode

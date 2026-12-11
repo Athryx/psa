@@ -107,6 +107,9 @@ impl Read {
         };
 
         if let Some(mime) = scanned.mime {
+            if let Err(message) = require_image_input(context, mime).await {
+                return ToolOutput::error(prompts::text(message));
+            }
             let bytes = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return ToolOutput::error(prompts::tool_interrupted()),
@@ -166,6 +169,37 @@ impl Tool for Read {
     }
 
     typed_tool_execute!(ReadArgs, execute_typed);
+}
+
+/// Fails when the model catalog lists the agent's current model without image
+/// input. An unknown model, no catalog, or an entry that lists no modalities
+/// is assumed to accept images.
+async fn require_image_input(context: &AgentContext<'_>, mime: &str) -> Result<(), String> {
+    let Some(model) = context
+        .projection()
+        .model_config()
+        .map(|config| &config.model)
+    else {
+        return Ok(());
+    };
+    let Some(catalog) = context.runtime().model_catalog() else {
+        return Ok(());
+    };
+    let Ok(Some(info)) = catalog.model_info(model).await else {
+        return Ok(());
+    };
+    if info.input_modalities.is_empty()
+        || info
+            .input_modalities
+            .iter()
+            .any(|modality| modality == "image")
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "Cannot read image file [{mime}]: the current model ({}) does not accept image input.",
+        model.api_name
+    ))
 }
 
 fn io_error(error: &ProbeError, path: &Path) -> ToolOutput {

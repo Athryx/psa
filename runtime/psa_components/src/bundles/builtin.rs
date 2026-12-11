@@ -180,18 +180,23 @@ pub fn require_command_support(
     let installs_handler = |config: &BundleConfig| match config {
         // Interactive-only Goal installs only its stopping policy on
         // noninteractive agents, without the command handler.
-        BundleConfig::Goal { interactive_only } => !interactive_only || interactive,
-        _ => true,
+        BundleConfig::Goal { interactive_only } => {
+            bundle == BundleId::Goal && (!interactive_only || interactive)
+        }
+        // Review handles goal commands over its own goal state.
+        BundleConfig::Review { .. } => bundle == BundleId::Goal,
+        _ => config.id() == bundle,
     };
-    if definition
-        .bundles
-        .iter()
-        .any(|config| config.id() == bundle && installs_handler(config))
-    {
+    if definition.bundles.iter().any(installs_handler) {
         return Ok(());
     }
     Err(format!(
-        "the {name} command requires the agent's {bundle:?} bundle"
+        "the {name} command requires the agent's {bundle:?} bundle{}",
+        if bundle == BundleId::Goal {
+            " or Review bundle"
+        } else {
+            ""
+        }
     ))
 }
 

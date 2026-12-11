@@ -12,10 +12,7 @@ const APPROVE: Script = Script::Calls(&[(
     r#"{"verdict":"approved","feedback":"Verified."}"#,
 )]);
 
-async fn create_reviewed_agent(
-    harness: &Harness,
-    max_rejections: u32,
-) -> (wire::Session, wire::Agent) {
+async fn create_reviewed_agent(harness: &Harness, max_rejections: u32) -> wire::Agent {
     let config = wire::AgentConfig {
         bundles: vec![
             startup(),
@@ -49,24 +46,33 @@ async fn create_reviewed_agent(
                 name: "worker".into(),
                 model: None,
                 subagent_parent_id: None,
-                interactive: false,
+                interactive: true,
                 hidden: false,
             },
         )
         .await
         .unwrap();
     harness.wait_stopped(session.id).await;
-    harness
+    agent
+}
+
+async fn send_goal(harness: &Harness, agent: &wire::Agent, command: wire::GoalCommand) -> String {
+    let result = harness
         .client
-        .submit_request(session.id, agent.id, &message(MessageDelivery::Queue))
+        .send_command(
+            agent.session_id,
+            agent.id,
+            wire::CommandDelivery::Queue,
+            wire::AgentCommand::Goal(command),
+        )
         .await
         .unwrap();
-    harness.wait_stopped(session.id).await;
-    (session, agent)
+    assert_eq!(result.outcome, wire::CommandOutcome::Succeeded);
+    result.output.unwrap_or_default()
 }
 
 fn tool_names(request: &Value) -> Vec<String> {
-    request["tools"]
+    let mut names: Vec<String> = request["tools"]
         .as_array()
         .map(|tools| {
             tools
@@ -74,77 +80,135 @@ fn tool_names(request: &Value) -> Vec<String> {
                 .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+async fn reviewer_names(harness: &Harness, session: wire::SessionId) -> Vec<String> {
+    let mut names: Vec<String> = harness
+        .client
+        .list_agents(session)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|agent| agent.hidden)
+        .map(|agent| agent.name)
+        .collect();
+    names.sort();
+    names
 }
 
 #[tokio::test]
-async fn reviewer_rejection_returns_feedback_and_approval_settles_the_reply() {
-    let mut harness = Harness::start(vec![Script::Text, REJECT, Script::Text, APPROVE]).await;
-    let (session, agent) = create_reviewed_agent(&harness, 3).await;
+async fn without_a_goal_replies_settle_without_review() {
+    let mut harness = Harness::start(vec![Script::Text]).await;
+    let agent = create_reviewed_agent(&harness, 3).await;
+    harness
+        .client
+        .submit_request(agent.session_id, agent.id, &message(MessageDelivery::Queue))
+        .await
+        .unwrap();
+    harness.wait_stopped(agent.session_id).await;
 
-    harness.requests.recv().await.unwrap();
+    let request = harness.requests.recv().await.unwrap();
+    assert!(tool_names(&request).is_empty());
+    let result = harness
+        .client
+        .get_last_result_as::<String>(agent.session_id, agent.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.value, "hello");
+    assert!(reviewer_names(&harness, agent.session_id).await.is_empty());
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn goal_rejection_returns_feedback_and_approval_completes_the_goal() {
+    let mut harness = Harness::start(vec![Script::Text, REJECT, Script::Text, APPROVE]).await;
+    let agent = create_reviewed_agent(&harness, 3).await;
+    let output = send_goal(
+        &harness,
+        &agent,
+        wire::GoalCommand::Set {
+            goal: "Add the tests".into(),
+        },
+    )
+    .await;
+    assert_eq!(output, "Goal running: Add the tests");
+
+    let first = harness.requests.recv().await.unwrap().to_string();
+    assert!(first.contains("a reviewer will check your work"), "{first}");
+    assert!(!first.contains("set_goal_status"));
     let review = harness.requests.recv().await.unwrap();
     let rendered = review.to_string();
     assert!(rendered.contains("You are a reviewer agent"));
     assert!(rendered.contains("Check that tests exist."));
-    assert!(rendered.contains("<request>\\ntest input\\n</request>"));
+    assert!(rendered.contains("<goal>\\nAdd the tests\\n</goal>"));
     assert!(rendered.contains("<final_reply>\\nhello\\n</final_reply>"));
-    let mut tools = tool_names(&review);
-    tools.sort();
-    assert_eq!(tools, ["find", "grep", "ls", "read", "record_result"]);
+    assert_eq!(
+        tool_names(&review),
+        ["find", "grep", "ls", "read", "record_result"]
+    );
 
     let retry = harness.requests.recv().await.unwrap().to_string();
     assert!(retry.contains("Reviewer feedback"));
     assert!(retry.contains("The tests are missing."));
     let second_review = harness.requests.recv().await.unwrap().to_string();
     assert!(second_review.contains("<earlier_feedback>"));
+    harness.wait_stopped(agent.session_id).await;
 
     let worker = harness
         .client
-        .get_agent(session.id, agent.id)
+        .get_agent(agent.session_id, agent.id)
         .await
         .unwrap();
     assert_eq!(worker.state, AgentState::Idle);
     let result = harness
         .client
-        .get_last_result_as::<String>(session.id, agent.id)
+        .get_last_result_as::<String>(agent.session_id, agent.id)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(result.value, "hello");
-
-    let agents = harness.client.list_agents(session.id).await.unwrap();
-    for count in 1..=2 {
-        let reviewer = agents
-            .iter()
-            .find(|agent| agent.name == format!("_internal_worker_review{count}"))
-            .unwrap();
-        assert!(reviewer.hidden);
-        assert_eq!(reviewer.state, AgentState::Idle);
-    }
+    assert_eq!(
+        send_goal(&harness, &agent, wire::GoalCommand::Show).await,
+        "No current goal."
+    );
+    assert_eq!(
+        reviewer_names(&harness, agent.session_id).await,
+        ["_internal_worker_review1", "_internal_worker_review2"]
+    );
     harness.close().await;
 }
 
 #[tokio::test]
-async fn exhausted_rejections_interrupt_without_a_result() {
+async fn exhausted_rejections_block_the_goal_until_resumed() {
     let mut harness = Harness::start(vec![Script::Text, REJECT]).await;
-    let (session, agent) = create_reviewed_agent(&harness, 0).await;
+    let agent = create_reviewed_agent(&harness, 0).await;
+    send_goal(
+        &harness,
+        &agent,
+        wire::GoalCommand::Set {
+            goal: "Add the tests".into(),
+        },
+    )
+    .await;
     harness.requests.recv().await.unwrap();
     harness.requests.recv().await.unwrap();
+    harness.wait_stopped(agent.session_id).await;
 
     let worker = harness
         .client
-        .get_agent(session.id, agent.id)
+        .get_agent(agent.session_id, agent.id)
         .await
         .unwrap();
-    assert_eq!(worker.state, AgentState::Interrupted);
+    assert_eq!(worker.state, AgentState::Idle);
+    let shown = send_goal(&harness, &agent, wire::GoalCommand::Show).await;
     assert!(
-        harness
-            .client
-            .get_last_result(session.id, agent.id)
-            .await
-            .unwrap()
-            .is_none()
+        shown.starts_with("Goal blocked: Add the tests (The reviewer rejected the work 1 time."),
+        "{shown}"
     );
+    assert!(shown.contains("The tests are missing."));
     harness.close().await;
 }

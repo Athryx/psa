@@ -176,8 +176,9 @@ macro are unchanged.
   result, without a wrapper. Do not generate a separate fixed schema for it.
   Valid data atomically saves Result and Idle; acknowledgment is only
   `Result recorded.`. Invalid data yields an error, never a Result.
-  `Review { model, prompt, max_rejections }` installs an after-request hook in
-  which a hidden reviewer agent approves completion (see
+  `Review { model, prompt, max_rejections }` installs the `/goal` command
+  handler over its own goal state and an after-request hook in which a hidden
+  reviewer agent approves goal completion, with no model-facing tools (see
   `docs/GOALS_AND_SUBAGENTS.md`).
   TypedResult, Goal, Review, and ordinary StopWithoutTools are incompatible completion
   modes, including inherited defaults; an explicit bundle list replaces the

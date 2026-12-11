@@ -22,9 +22,10 @@ use super::transport::{
 };
 use super::{
     AgentHistory, ApiProvider, ContentBlock, ContentDelta, HistoryItem, HistoryItemKind,
-    HistoryItemMetadata, ImageDetail, ItemStatus, ItemUpdate, MediaSource, Message, ModelResponse,
-    ModelTurnStream, Outcome, ProviderData, Reasoning, ReasoningOverride, RefusalBlock,
-    RequestConfig, Role, StopReason, TextBlock, ToolCall, ToolChoice, TurnEvent, validate_request,
+    HistoryItemMetadata, ImageBlock, ImageDetail, ItemStatus, ItemUpdate, MediaSource, Message,
+    ModelResponse, ModelTurnStream, Outcome, ProviderData, Reasoning, ReasoningOverride,
+    RefusalBlock, RequestConfig, Role, StopReason, TextBlock, ToolCall, ToolChoice, TurnEvent,
+    validate_request,
 };
 
 /// Wire-dialect settings, independent of the client's provider identity.
@@ -294,8 +295,14 @@ fn append_messages(
     config: OpenAiCompletionsConfig,
 ) -> Result<(), Error> {
     let mut assistant = AssistantMessage::default();
+    // Tool messages carry only text, so tool-result images follow the run of
+    // tool messages in one user message.
+    let mut tool_images = Vec::new();
 
     for item in items {
+        if !matches!(item.kind, HistoryItemKind::ToolResult(_)) {
+            append_tool_images(messages, &mut tool_images);
+        }
         if item.metadata.provider_data.is_some() {
             return Err(unsupported("Chat Completions item replay metadata"));
         }
@@ -332,7 +339,11 @@ fn append_messages(
                 assistant.flush(messages);
                 // Chat Completions has no is_error flag. The caller's supplied
                 // error text is sent unchanged, just like any other result.
-                let content = serialize_tool_result_content(&result.content)?;
+                let content = serialize_tool_result_content(
+                    &result.call_id,
+                    &result.content,
+                    &mut tool_images,
+                )?;
                 messages.push(
                     json!({"role": "tool", "tool_call_id": result.call_id, "content": content}),
                 );
@@ -346,7 +357,15 @@ fn append_messages(
     }
 
     assistant.flush(messages);
+    append_tool_images(messages, &mut tool_images);
     Ok(())
+}
+
+fn append_tool_images(messages: &mut Vec<Value>, images: &mut Vec<Value>) {
+    if images.is_empty() {
+        return;
+    }
+    messages.push(json!({"role": "user", "content": std::mem::take(images)}));
 }
 
 fn serialize_role(role: Role) -> &'static str {
@@ -358,19 +377,59 @@ fn serialize_role(role: Role) -> &'static str {
     }
 }
 
-fn serialize_tool_result_content(blocks: &[ContentBlock]) -> Result<String, Error> {
+/// The tool message text. Images are appended to `images` as user-message
+/// parts, introduced by a text part naming the call they came from.
+fn serialize_tool_result_content(
+    call_id: &str,
+    blocks: &[ContentBlock],
+    images: &mut Vec<Value>,
+) -> Result<String, Error> {
     let mut text = String::new();
+    let mut image_count = 0;
     for block in blocks {
         match block {
             ContentBlock::Text(block) if block.annotations.is_empty() => text.push_str(&block.text),
+            ContentBlock::Image(image) => {
+                if image_count == 0 {
+                    images.push(json!({
+                        "type": "text",
+                        "text": format!("Images from tool call {call_id}:"),
+                    }));
+                }
+                images.push(serialize_image_part(image)?);
+                image_count += 1;
+            }
             _ => {
                 return Err(unsupported(
-                    "non-text content or annotations in Chat Completions tool results",
+                    "non-text, non-image content or annotations in Chat Completions tool results",
                 ));
             }
         }
     }
+
+    if image_count > 0 {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        let noun = if image_count == 1 { "image" } else { "images" };
+        text.push_str(&format!(
+            "[{image_count} {noun} attached in the following user message.]"
+        ));
+    }
     Ok(text)
+}
+
+fn serialize_image_part(image: &ImageBlock) -> Result<Value, Error> {
+    let url = encode_image_source_url(&image.source)?;
+    let mut image_url = json!({"url": url});
+    if let Some(detail) = image.detail {
+        image_url["detail"] = json!(match detail {
+            ImageDetail::Auto => "auto",
+            ImageDetail::Low => "low",
+            ImageDetail::High => "high",
+        });
+    }
+    Ok(json!({"type": "image_url", "image_url": image_url}))
 }
 
 fn serialize_message_content(
@@ -397,16 +456,7 @@ fn serialize_message_content(
                     .push_str(&block.text);
             }
             ContentBlock::Image(image) if role == Role::User => {
-                let url = encode_image_source_url(&image.source)?;
-                let mut image_url = json!({"url": url});
-                if let Some(detail) = image.detail {
-                    image_url["detail"] = json!(match detail {
-                        ImageDetail::Auto => "auto",
-                        ImageDetail::Low => "low",
-                        ImageDetail::High => "high",
-                    });
-                }
-                parts.push(json!({"type": "image_url", "image_url": image_url}));
+                parts.push(serialize_image_part(image)?);
                 has_images = true;
             }
             ContentBlock::Image(_) => {
@@ -1211,7 +1261,7 @@ fn append_string_fragment(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{AudioBlock, ImageBlock, ToolDefinition, ToolResult};
+    use crate::api::{AudioBlock, ToolDefinition, ToolResult};
     use crate::providers::{Effort, Model, ModelConfig};
 
     const ROUTER_CONFIG: OpenAiCompletionsConfig = OpenAiCompletionsConfig {
@@ -1641,6 +1691,55 @@ mod tests {
             content[2]["image_url"]["url"],
             "https://example.com/image.png"
         );
+    }
+
+    #[test]
+    fn tool_result_images_follow_the_tool_messages_in_a_user_message() {
+        let image = |data: Vec<u8>| {
+            ContentBlock::Image(ImageBlock {
+                source: MediaSource::Inline {
+                    mime_type: "image/png".into(),
+                    data,
+                },
+                detail: None,
+            })
+        };
+        let with_image = item(HistoryItemKind::ToolResult(ToolResult {
+            call_id: "a".into(),
+            content: vec![text("Read image file [image/png]"), image(vec![0, 1, 2])],
+            is_error: false,
+        }));
+        let mut messages = Vec::new();
+        append_messages(
+            &[
+                call("a", "read"),
+                call("b", "read"),
+                with_image,
+                result("b"),
+                message(Role::User, "next"),
+            ],
+            &mut messages,
+        )
+        .unwrap();
+
+        assert_eq!(messages.len(), 5);
+        assert_eq!(
+            messages[1],
+            json!({
+                "role": "tool",
+                "tool_call_id": "a",
+                "content": "Read image file [image/png]\n[1 image attached in the following user message.]",
+            })
+        );
+        assert_eq!(messages[2]["tool_call_id"], "b");
+        assert_eq!(
+            messages[3],
+            json!({"role": "user", "content": [
+                {"type": "text", "text": "Images from tool call a:"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAEC"}},
+            ]})
+        );
+        assert_eq!(messages[4], json!({"role": "user", "content": "next"}));
     }
 
     #[test]

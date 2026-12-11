@@ -18,8 +18,8 @@ use sqlx::{Row, SqliteConnection};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CacheTracking {
     /// Input each request repeated from the previous request in its context,
-    /// or its cached input if larger. Unknown (`None`) once a request's input
-    /// went unreported.
+    /// or its cached input if larger. Unknown (`None`) only in tracking stored
+    /// before requests without reported input were skipped.
     pub cacheable_input_tokens: Option<u64>,
     /// Input of the latest request in the current context: the prefix the next
     /// request can repeat. `None` before a context's first request.
@@ -48,17 +48,15 @@ impl CacheTracking {
     /// A summary request repeats the conversation, then replaces it. Summaries
     /// billed on another agent report nothing here.
     fn apply_compaction(&mut self, usage: &Usage) -> Result<(), DbError> {
-        if !usage.is_unreported() {
-            self.apply_request(usage)?;
-        }
+        self.apply_request(usage)?;
         self.previous_input_tokens = None;
         Ok(())
     }
 
+    /// A request without reported input, such as one that failed before
+    /// reaching the provider, leaves tracking unchanged.
     fn apply_request(&mut self, usage: &Usage) -> Result<(), DbError> {
-        let Some(input) = usage.input_tokens else {
-            self.cacheable_input_tokens = None;
-            self.previous_input_tokens = None;
+        let Some(input) = usage.input_tokens.filter(|input| *input > 0) else {
             return Ok(());
         };
         let repeated = self.previous_input_tokens.unwrap_or(0).min(input);

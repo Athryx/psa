@@ -1,6 +1,6 @@
 use super::*;
 use llm_api::providers::{Effort, Model, ProviderType};
-use psa::api::{AgentId, events::Message};
+use psa::api::AgentId;
 use serde_json::json;
 use time::OffsetDateTime;
 
@@ -13,31 +13,17 @@ fn event(id: u64, kind: EventType) -> Event {
     }
 }
 
-fn status(id: u64, state: AgentState) -> Event {
-    event(
-        id,
-        EventType::StatusChange(StatusChange {
-            new_status: state,
-            reason: None,
-        }),
-    )
-}
-
-fn marker(id: u64, run_start: u64, inference: u64, verdict: Option<Verdict>) -> Event {
+fn marker(id: u64, generation: u64, inference: u64, verdict: Option<Verdict>) -> Event {
     let NewEvent { kind, .. } = ReviewMarker {
         namespace: MARKER_NAMESPACE.into(),
         version: MARKER_VERSION,
-        run_start: EventId(run_start),
+        generation,
         inference_start: EventId(inference),
         verdict,
         feedback: verdict.map(|_| format!("feedback {id}")),
     }
     .into_event(false);
     event(id, kind)
-}
-
-fn text(id: u64, message_type: MessageType, content: &str) -> Event {
-    event(id, EventType::Message(Message::text(message_type, content)))
 }
 
 #[test]
@@ -75,55 +61,41 @@ fn reviewer_models_resolve_fixed_effort_against_the_reviewed_agent() {
 }
 
 #[test]
-fn run_history_counts_rejections_of_the_current_run_only() {
+fn review_history_counts_rejections_of_the_current_goal_generation_only() {
     let events = [
-        status(1, AgentState::Running),
         marker(2, 1, 1, Some(Verdict::Rejected)),
-        status(3, AgentState::Idle),
-        status(4, AgentState::Running),
-        marker(6, 4, 5, Some(Verdict::Rejected)),
-        // Steering during a run does not start a new one.
-        status(7, AgentState::Running),
-        marker(9, 4, 8, None),
-        marker(11, 4, 10, Some(Verdict::Rejected)),
+        marker(4, 2, 3, Some(Verdict::Rejected)),
+        marker(6, 2, 5, None),
+        marker(8, 2, 7, Some(Verdict::Rejected)),
+        event(
+            9,
+            EventType::Log(Log {
+                error: false,
+                message: "unrelated".into(),
+            }),
+        ),
     ];
-    let history = RunHistory::replay(&events);
-    assert_eq!(history.run_start, Some(EventId(4)));
+    let history = ReviewHistory::replay(&events, 2);
     assert_eq!(history.rejections, 2);
-    assert_eq!(history.reviewed, [EventId(5), EventId(8), EventId(10)]);
-    assert_eq!(history.feedback, ["feedback 6", "feedback 11"]);
+    assert_eq!(history.reviewed, [EventId(3), EventId(5), EventId(7)]);
+    assert_eq!(history.feedback, ["feedback 4", "feedback 8"]);
 
-    let mut resumed = events.to_vec();
-    resumed.push(status(12, AgentState::Interrupted));
-    resumed.push(status(13, AgentState::Running));
-    let history = RunHistory::replay(&resumed);
-    assert_eq!(history.run_start, Some(EventId(13)));
+    // A resumed or replaced goal has a new generation and a fresh budget.
+    let history = ReviewHistory::replay(&events, 3);
     assert_eq!(history.rejections, 0);
+    assert!(history.reviewed.is_empty());
 }
 
 #[test]
-fn the_request_is_the_human_and_agent_messages_since_the_last_result() {
-    let events = [
-        text(1, MessageType::Human, "old task"),
-        event(2, EventType::Result(AgentResult::Text("done".into()))),
-        text(3, MessageType::System, "system"),
-        text(4, MessageType::Human, "new task"),
-        text(5, MessageType::Agent, "working"),
-        text(6, MessageType::Subagent, "more detail"),
-        text(7, MessageType::Harness, "reminder"),
-    ];
-    assert_eq!(collect_request(&events), "new task\n\nmore detail");
-}
-
-#[test]
-fn review_messages_include_request_reply_and_earlier_feedback() {
-    let message = build_review_message("do it", "", &[]);
-    assert!(message.contains("<request>\ndo it\n</request>"));
+fn review_messages_include_goal_reply_and_earlier_feedback() {
+    let message = build_review_message("ship it", "", &[]);
+    assert!(message.starts_with("Review whether the agent has completed the goal below."));
+    assert!(message.contains("<goal>\nship it\n</goal>"));
     assert!(message.contains("(the agent's final reply was empty)"));
     assert!(!message.contains("earlier_feedback"));
 
-    let message = build_review_message("", "done", &["add tests".into(), "fix lint".into()]);
-    assert!(message.contains("(no request text was found)"));
+    let message = build_review_message("ship it", "done", &["add tests".into(), "fix lint".into()]);
+    assert!(message.contains("<final_reply>\ndone\n</final_reply>"));
     assert!(message.contains("<earlier_feedback>\n1. add tests\n2. fix lint\n</earlier_feedback>"));
 }
 

@@ -448,9 +448,9 @@ impl ReadCursor {
 }
 
 impl WriteCursor {
-    /// Recomputes stored totals left unknown by compactions that reported no
-    /// usage before such records were skipped. Fully known totals are untouched.
-    /// Returns how many agents were repaired.
+    /// Recomputes stored totals and cache tracking left unknown by calls that
+    /// reported no usage, before such calls were skipped. Fully known totals
+    /// are untouched. Returns how many agents were repaired.
     pub async fn repair_unknown_usage(&mut self) -> Result<usize, DbError> {
         let mut repaired = 0;
         for agent in self.list_all_agents().await? {
@@ -458,6 +458,7 @@ impl WriteCursor {
             if usage.input_tokens.is_some()
                 && usage.output_tokens.is_some()
                 && usage.total_tokens.is_some()
+                && agent.cache.cacheable_input_tokens.is_some()
             {
                 continue;
             }
@@ -465,16 +466,16 @@ impl WriteCursor {
                 continue;
             };
 
-            let recomputed = usage_at(self.connection(), agent.id, EventId(through)).await?;
-            if recomputed == agent.usage {
+            let through = EventId(through);
+            let usage = usage_at(self.connection(), agent.id, through).await?;
+            let cache =
+                super::cache_usage::cache_tracking_at(self.connection(), agent.id, through).await?;
+            if usage == agent.usage && cache == agent.cache {
                 continue;
             }
             let id = encode_integer(agent.id.0)?;
             sqlx::query("UPDATE agents SET usage = ? WHERE id = ?")
-                .bind(super::cache_usage::encode_stored_usage(
-                    &recomputed,
-                    agent.cache,
-                )?)
+                .bind(super::cache_usage::encode_stored_usage(&usage, cache)?)
                 .bind(id)
                 .execute(self.connection())
                 .await?;
@@ -552,7 +553,7 @@ pub(super) async fn usage_at(
     let mut total = Usage::zero();
     for (owner, lower, upper) in load_segments(conn, agent, EventId(0), Some(through)).await? {
         let rows = sqlx::query(
-            "SELECT p.input_tokens, p.output_tokens, p.total_tokens, p.cached_tokens, p.cache_write_tokens, p.reasoning_tokens, p.cost, p.usage_details FROM event_inference_result_end p JOIN events e ON e.event_pk=p.event_pk WHERE e.agent_id=? AND e.event_seq BETWEEN ? AND ? UNION ALL SELECT p.input_tokens, p.output_tokens, p.total_tokens, p.cached_tokens, p.cache_write_tokens, p.reasoning_tokens, p.cost, p.usage_details FROM event_compaction p JOIN events e ON e.event_pk=p.event_pk WHERE e.agent_id=? AND e.event_seq BETWEEN ? AND ? AND (p.input_tokens IS NOT NULL OR p.output_tokens IS NOT NULL OR p.total_tokens IS NOT NULL OR p.cached_tokens IS NOT NULL OR p.cache_write_tokens IS NOT NULL OR p.reasoning_tokens IS NOT NULL OR p.cost IS NOT NULL OR p.usage_details <> '{}')",
+            "SELECT p.input_tokens, p.output_tokens, p.total_tokens, p.cached_tokens, p.cache_write_tokens, p.reasoning_tokens, p.cost, p.usage_details FROM event_inference_result_end p JOIN events e ON e.event_pk=p.event_pk WHERE e.agent_id=? AND e.event_seq BETWEEN ? AND ? UNION ALL SELECT p.input_tokens, p.output_tokens, p.total_tokens, p.cached_tokens, p.cache_write_tokens, p.reasoning_tokens, p.cost, p.usage_details FROM event_compaction p JOIN events e ON e.event_pk=p.event_pk WHERE e.agent_id=? AND e.event_seq BETWEEN ? AND ?",
         ).bind(owner).bind(lower).bind(upper).bind(owner).bind(lower).bind(upper).fetch_all(&mut *conn).await?;
         for row in rows {
             add_usage(&mut total, &parse_usage_row(&row)?)?;

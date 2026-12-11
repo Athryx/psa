@@ -123,7 +123,6 @@ impl Runtime {
             recover_agent(&db, &publication, agent.id).await?;
         }
         let mut cursor = db.write().await?;
-        // Backfill first: repairs rewrite totals and keep stored tracking.
         let backfilled = cursor.backfill_cache_tracking().await?;
         let repaired = cursor.repair_unknown_usage().await?;
         cursor.commit().await?;

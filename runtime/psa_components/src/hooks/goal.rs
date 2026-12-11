@@ -16,14 +16,55 @@ use psa_agents::{
 use psa_store::NewEvent;
 use std::time::Duration;
 
+/// Who decides that a goal is complete, which changes what the model is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GoalCompletion {
+    /// The model reports completion with `set_goal_status` (the Goal bundle).
+    SelfReported,
+    /// A reviewer agent judges each final reply (the Review bundle).
+    Reviewed,
+}
+
+impl GoalCompletion {
+    /// How the model should finish a goal the user just set, replaced, or resumed.
+    fn directions(self, command: &GoalCommand, replaced: bool) -> &'static str {
+        match (self, command) {
+            (Self::SelfReported, GoalCommand::Resume) => {
+                "Do not call set_goal for it. Continue working on it until it is completed or blocked, then report that with set_goal_status."
+            }
+            (Self::SelfReported, _) if replaced => {
+                "Do not call set_goal for it. Work on the new goal until it is completed or blocked, then report that with set_goal_status."
+            }
+            (Self::SelfReported, _) => {
+                "Do not call set_goal for it. Work on it until it is completed or blocked, then report that with set_goal_status."
+            }
+            (Self::Reviewed, _) => {
+                "Work on it until it is complete, then reply without tool calls: a reviewer will check your work against the goal and either accept it or send you feedback to address."
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct GoalHook {
     handle: GoalHandle,
+    completion: GoalCompletion,
 }
 
 impl GoalHook {
     pub(crate) fn with_handle(handle: GoalHandle) -> Self {
-        Self { handle }
+        Self {
+            handle,
+            completion: GoalCompletion::SelfReported,
+        }
+    }
+
+    /// The `/goal` command handler for the Review bundle.
+    pub(crate) fn reviewed(handle: GoalHandle) -> Self {
+        Self {
+            handle,
+            completion: GoalCompletion::Reviewed,
+        }
     }
 
     async fn after_request(&self, context: &mut AgentContext<'_>) -> Result<(), HookError> {
@@ -118,7 +159,13 @@ fn build_command_operation(command: &GoalCommand) -> Option<GoalOperation> {
 
 /// The model-facing note for a user goal change, so the model learns about the
 /// change before its next request rather than at the next reminder.
-fn build_command_note(command: &GoalCommand, previous: &GoalState, next: &GoalState) -> Message {
+fn build_command_note(
+    command: &GoalCommand,
+    completion: GoalCompletion,
+    previous: &GoalState,
+    next: &GoalState,
+) -> Message {
+    let directions = completion.directions(command, previous.goal.is_some());
     let goal = quote_goal(next.goal.as_deref().unwrap_or_default());
     let previous_goal = quote_goal(previous.goal.as_deref().unwrap_or_default());
     let reason = next
@@ -129,13 +176,13 @@ fn build_command_note(command: &GoalCommand, previous: &GoalState, next: &GoalSt
     let (text, label) = match command {
         GoalCommand::Set { .. } if previous.goal.is_some() => (
             format!(
-                "The user replaced the goal {previous_goal} using /goal; the new goal is already active: {goal}. Do not call set_goal for it. Work on the new goal until it is completed or blocked, then report that with set_goal_status."
+                "The user replaced the goal {previous_goal} using /goal; the new goal is already active: {goal}. {directions}"
             ),
             "Goal replaced",
         ),
         GoalCommand::Set { .. } => (
             format!(
-                "The user set this goal using /goal, and it is already active: {goal}. Do not call set_goal for it. Work on it until it is completed or blocked, then report that with set_goal_status."
+                "The user set this goal using /goal, and it is already active: {goal}. {directions}"
             ),
             "Goal set",
         ),
@@ -147,7 +194,7 @@ fn build_command_note(command: &GoalCommand, previous: &GoalState, next: &GoalSt
         ),
         GoalCommand::Resume => (
             format!(
-                "The user resumed this goal using /goal, and it is active again: {goal}. Do not call set_goal for it. Continue working on it until it is completed or blocked, then report that with set_goal_status."
+                "The user resumed this goal using /goal, and it is active again: {goal}. {directions}"
             ),
             "Goal resumed",
         ),
@@ -210,7 +257,7 @@ impl CommandHook for GoalHook {
         let result = self
             .handle
             .execute_with(operation, context, &mut cancellation, |previous, next| {
-                let note = build_command_note(command, previous, next);
+                let note = build_command_note(command, self.completion, previous, next);
                 let mut events = vec![NewEvent::new(EventType::Message(note))];
                 if start_run {
                     events.push(status_event(AgentState::Running));

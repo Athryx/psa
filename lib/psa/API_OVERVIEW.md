@@ -75,8 +75,8 @@ nothing.
 `AgentContextState` with the effective model configuration, the last inference's
 reported total tokens (or the sum when both input and output are reported), and
 an inclusive agent event `head`. Token usage is neither cumulative spend nor an
-exact current context size; it is unknown after a reset, compaction, failed or
-cancelled inference, or missing usage. To reconcile with an already subscribed
+exact current context size; it is unknown after a reset or compaction. A failed or
+cancelled inference, or one without reported tokens, keeps the previous value. To reconcile with an already subscribed
 stream, apply committed agent events newer than `head` in agent event order;
 ignore older replay. The model catalog provides the optional model context limit.
 
@@ -94,7 +94,7 @@ session, which is what interactive clients create; API-driven applications set a
 project (typically the name of their `ConfigGroup::Custom` namespace) in
 `CreateSession.project_id`. The project is fixed for the session's lifetime and
 forks inherit it. Project IDs must be nonblank, without surrounding whitespace,
-and at most `ProjectId::MAX_LEN` (256) bytes. `GET /projects` /
+and at most `ProjectId::MAX_LEN` (1024) bytes. `GET /projects` /
 `Client::list_projects()` returns the sorted distinct projects of existing
 sessions; global sessions are not represented there.
 
@@ -382,9 +382,11 @@ snapshot for both metadata edits and busy-state changes. There is no separate
 projection share the publication gate, preventing stale busy values from
 overwriting newer transitions. Apply snapshots in stream order; activity-only
 changes do not advance the persisted `updated_at` timestamp.
-Agent views include state and cumulative token usage. `cache_write_tokens` counts
-reported cache writes (currently OpenRouter chat `prompt_tokens_details.cache_write_tokens`);
-it is null when any included call did not report a count. Totals include fork-inherited
+Agent views include state and cumulative token usage. A call that reported no usage
+at all, such as a failed or cancelled request, adds nothing; a request rejected before
+a response stream opened records zero usage. A count is null when a call that reported
+other usage did not report it. `cache_write_tokens` counts reported cache writes
+(currently OpenRouter chat `prompt_tokens_details.cache_write_tokens`). Totals include fork-inherited
 calls and compactions, so summing across forks double-counts inherited usage.
 See `../runtime/psa_server/README.md` for startup, `auth.toml`, client examples,
 queue/shutdown semantics, and the trusted-client-only security boundary.
@@ -521,8 +523,10 @@ at most one per run. Failure/cancellation does not synthesize one; a database
 save already accepted can still finish after cancellation. Completion modes are
 the ordinary `StopWithoutTools` bundle (text), Goal (text only once inactive), or
 `TypedResult { schema: ToolSchema, max_retries }` (JSON), or
-`Review { model, prompt, max_rejections }` (text, once a hidden reviewer agent
-approves; rejections continue the run with the reviewer's feedback). They are mutually
+`Review { model, prompt, max_rejections }` (goal mode whose goals a hidden
+reviewer agent completes: text once the reviewer approves, while rejections
+continue the run with its feedback; without a goal, as `StopWithoutTools`). Goal
+commands are accepted by agents with Goal or Review. They are mutually
 incompatible, including inherited default bundles. No policy is allowed, but provides
 no automatic completion or Result. Interactive-only Goal falls back to
 `StopWithoutTools` on noninteractive agents. Token-limited ordinary text can complete; running Goal continuation never

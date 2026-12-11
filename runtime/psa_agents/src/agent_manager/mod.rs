@@ -22,8 +22,9 @@ use actors::UnboundedMailbox;
 use futures_util::FutureExt;
 use llm_api::api::{
     self, ApiProvider, HistoryItem, HistoryItemKind, ModelResponse, ModelTurnStream, Outcome,
-    RequestConfig,
+    RequestConfig, Usage,
 };
+use llm_api::providers::ModelConfig;
 use psa::api::events::*;
 use psa_models::ProviderRegistry;
 use psa_store::NewEvent;
@@ -348,11 +349,9 @@ impl AgentManagerState {
 
         let started = Instant::now();
         let mut attempt_id = invocation.to_owned();
-        let response = match providers.resolve_reasoning(&request.history.config).await {
+        let mut response = match providers.resolve_reasoning(&request.history.config).await {
             Err(error) => {
-                let mut response = ModelResponse::new(request.history.config.clone());
-                response.outcome = Outcome::Failed(error);
-                response
+                build_unstreamed_response(request.history.config.clone(), Outcome::Failed(error))
             }
             Ok(reasoning) => {
                 request.config.reasoning = reasoning;
@@ -386,9 +385,10 @@ impl AgentManagerState {
                         _ = tokio::time::sleep(delay) => false,
                     };
                     if interrupted {
-                        let mut response = ModelResponse::new(request.history.config.clone());
-                        response.outcome = Outcome::Cancelled;
-                        break response;
+                        break build_unstreamed_response(
+                            request.history.config.clone(),
+                            Outcome::Cancelled,
+                        );
                     }
 
                     attempt += 1;
@@ -397,6 +397,16 @@ impl AgentManagerState {
             }
         };
         let invocation = attempt_id.as_str();
+        if let Outcome::Failed(error) = &response.outcome {
+            tracing::warn!(
+                agent = self.agent.id.0,
+                model = %request.history.config.model.api_name,
+                %error,
+                "model request failed"
+            );
+        }
+        // Some providers reuse call IDs across turns; history requires them unique.
+        rename_duplicate_call_ids(self.context.items(), &mut response.items);
 
         let successful = matches!(
             response.outcome,
@@ -497,19 +507,23 @@ impl AgentManagerState {
         controls: &mut UnboundedMailbox<AgentManagerMessage>,
         invocation: &str,
     ) -> Result<ModelResponse, AgentError> {
-        let mut response = ModelResponse::new(request.history.config.clone());
         let generated = tokio::select! {
             biased;
             _ = wait_for_interrupt(&mut self.session, controls) => None,
             generated = provider.generate(&request.history, &request.config) => Some(generated),
         };
-        match generated {
-            Some(Ok(stream)) => {
-                response = self.collect_response(stream, controls, invocation).await?;
+        let response = match generated {
+            Some(Ok(stream)) => self.collect_response(stream, controls, invocation).await?,
+            Some(Err(error)) => {
+                build_unstreamed_response(request.history.config.clone(), Outcome::Failed(error))
             }
-            Some(Err(error)) => response.outcome = Outcome::Failed(error),
-            None => response.outcome = Outcome::Cancelled,
-        }
+            // The request may already have reached the provider: usage unknown.
+            None => {
+                let mut response = ModelResponse::new(request.history.config.clone());
+                response.outcome = Outcome::Cancelled;
+                response
+            }
+        };
 
         Ok(response)
     }
@@ -570,6 +584,35 @@ pub(crate) async fn recover_agent(
     }
 
     Ok(state)
+}
+
+/// Give each tool call in `items` an ID not already used by `history` or an
+/// earlier call in `items`, by appending `~N`. Runs before the calls persist,
+/// so their results are recorded under the new IDs.
+fn rename_duplicate_call_ids(history: &[HistoryItem], items: &mut [HistoryItem]) {
+    let mut used: HashSet<String> = history
+        .iter()
+        .filter_map(|item| match &item.kind {
+            HistoryItemKind::ToolCall(call) => Some(call.call_id.clone()),
+            _ => None,
+        })
+        .collect();
+
+    for item in items {
+        let HistoryItemKind::ToolCall(call) = &mut item.kind else {
+            continue;
+        };
+        if used.insert(call.call_id.clone()) {
+            continue;
+        }
+        let renamed = (2..)
+            .map(|suffix| format!("{}~{suffix}", call.call_id))
+            .find(|candidate| !used.contains(candidate))
+            .expect("unbounded suffixes");
+        tracing::warn!(original = %call.call_id, %renamed, "renamed duplicate tool call ID");
+        used.insert(renamed.clone());
+        call.call_id = renamed;
+    }
 }
 
 pub(crate) fn build_recovery_events(
@@ -644,6 +687,16 @@ pub(crate) fn build_recovery_events(
     }
 
     Ok(events)
+}
+
+/// A response to a request that ended before a response stream opened: refused
+/// locally, unsent, or rejected with an error status. Nothing was generated, so
+/// it reports zero usage rather than leaving it unknown.
+fn build_unstreamed_response(config: ModelConfig, outcome: Outcome) -> ModelResponse {
+    let mut response = ModelResponse::new(config);
+    response.outcome = outcome;
+    response.usage = Usage::zero();
+    response
 }
 
 fn build_item_event(item: &HistoryItem) -> Result<EventType, AgentError> {

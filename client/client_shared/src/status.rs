@@ -271,13 +271,25 @@ mod tests {
             pending_id: None,
         });
         assert_eq!(agent_status(&transcript, &[]).context_tokens, Some(100));
+        // Neither a partial report nor a failed request replaces the last size.
         transcript.apply(StreamMessage::Committed {
             event: event(12, end(None, Some(3), None)),
             pending_id: None,
         });
-        assert_eq!(agent_status(&transcript, &[]).context_tokens, None);
+        assert_eq!(agent_status(&transcript, &[]).context_tokens, Some(100));
+        let mut failed = end(Some(0), Some(0), Some(0));
+        if let EventType::InferenceResultEnd(end) = &mut failed {
+            end.outcome = Outcome::Failed(llm_api::Error::InvalidRequest {
+                message: "refused".into(),
+            });
+        }
         transcript.apply(StreamMessage::Committed {
-            event: event(13, EventType::NewContext),
+            event: event(13, failed),
+            pending_id: None,
+        });
+        assert_eq!(agent_status(&transcript, &[]).context_tokens, Some(100));
+        transcript.apply(StreamMessage::Committed {
+            event: event(14, EventType::NewContext),
             pending_id: None,
         });
         let status = agent_status(&transcript, &[]);

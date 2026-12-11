@@ -15,8 +15,8 @@ use axum::{
     routing::{get, post},
 };
 use psa::api::{
-    CreateSandbox, ListSandboxes, MAX_SANDBOX_SEED_BYTES, Mount, Probe, ProbeId, Sandbox,
-    SandboxState, is_valid_sandbox_name,
+    CreateSandbox, ListSandboxes, MAX_SANDBOX_NAME_LEN, MAX_SANDBOX_SEED_BYTES, Mount, Probe,
+    ProbeId, Sandbox, SandboxState, is_valid_sandbox_name,
     probes::{ContainerStatus, SandboxRequest, SandboxSpec, SeedTransfer, Uuid},
     routes, sandbox_seed_bytes,
 };
@@ -150,9 +150,10 @@ async fn create_sandbox(
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| format!("sandbox-{}", &probe_id.to_string()[..8]));
     if !is_valid_sandbox_name(&name) {
-        return Err(SandboxError::Invalid(
-            "sandbox name must be 1-64 ASCII letters, digits, '-', '_' or '.'".into(),
-        ));
+        return Err(SandboxError::Invalid(format!(
+            "sandbox name must be 1-{MAX_SANDBOX_NAME_LEN} ASCII letters, digits, '-', '_' or '.', \
+ not starting with '-' or '.'"
+        )));
     }
     if existing
         .iter()

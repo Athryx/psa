@@ -96,8 +96,9 @@ widgets or request-history filtering in this port.
 ### Goal commands
 
 Users change goals with `AgentCommand::Goal(GoalCommand)`, typed in the GUI as
-`/goal`. The command handler is installed with the goal tools, so the server
-rejects goal commands when the tools are not installed for the agent. Changes
+`/goal`. The command handler is installed with the goal tools, or by the
+[Review bundle](#reviewed-completion), so the server rejects goal commands for
+agents with neither installed. Changes
 use the same transitions and persisted state as the tools; the user need not
 give a reason. Each change also saves a `Harness` note telling the model what the
 user did, in the same batch as the new state.
@@ -119,9 +120,9 @@ blocked, returns `Failed` with the reason and saves nothing.
 
 ## Reviewed completion
 
-`Review` is a completion mode of its own, used instead of Goal or
-`StopWithoutTools`: rather than the agent declaring itself done, a reviewer agent
-decides. It has no tools of its own on the reviewed agent.
+`Review` is goal mode in which a reviewer agent, not the agent itself, decides
+when a goal is complete. It is a separate bundle, used instead of Goal or
+`StopWithoutTools`.
 
 ```json
 {"Review": {
@@ -137,10 +138,18 @@ effort), `prompt` to none, and `max_rejections` to three. `model` is a
 model policy), or `Fixed` with an effort of `{"Fixed": ...}`, `"Parent"`, or
 `"Global"`.
 
-Each time the agent replies without tool calls (including at a token limit), the
-hook starts a hidden, noninteractive reviewer agent in the same session, so it
-works in the same directory on the same probe. The reviewer's definition is
-internal (`_internal_review`, one per resolved model) and installs:
+Goals use the same state, persistence, and [goal commands](#goal-commands) as
+Goal mode: `/goal <text>`, `pause`, `resume`, `clear`, and showing the goal all
+behave the same, including starting a run. The agent gets no `set_goal` or
+`set_goal_status` tools; its goal notes tell it to reply without tool calls when
+it is done, and that a reviewer will check the work. Without a running goal
+(none set, paused, or blocked), a reply without tool calls settles the run with a
+text Result, as `StopWithoutTools` does.
+
+While a goal runs, each reply without tool calls (including at a token limit)
+starts a hidden, noninteractive reviewer agent in the same session, so it works in
+the same directory on the same probe. The reviewer's definition is internal
+(`_internal_review`, one per resolved model) and installs:
 
 - `Startup` without the base prompt, with project context and working directory;
 - an `ExtraSystemPrompt` saying it is a reviewer agent that must verify the work
@@ -149,22 +158,25 @@ internal (`_internal_review`, one per resolved model) and installs:
 - `TypedResult` with the verdict schema `{verdict: "approved" | "rejected",
   feedback: string}`, recorded through `record_result`.
 
-Its first message holds the request (the human and agent messages since the
-agent's last Result), the agent's final reply, and the feedback of earlier
-rejections in this run. Reviewer agents are named `_internal_<agent>_review<n>`.
+Its first message holds the goal, the agent's final reply, and the feedback of
+earlier rejections of this goal. Reviewer agents are named
+`_internal_<agent>_review<n>`.
 
-- Approval saves the reply as the run's text Result and settles the agent Idle.
+- Approval completes and clears the goal, with the reviewer's feedback as the
+  reason, and saves the reply as the run's text Result.
 - Rejection adds a `Review rejected` harness message carrying the feedback, and the
   agent keeps working; its next reply without tool calls is reviewed again.
-- After `max_rejections` rejections in one run, the next rejection interrupts the
-  agent, with the last feedback in the reason and no Result. Zero interrupts at the
-  first rejection. Counts reset when a new run starts, not on steering.
+- After `max_rejections` rejections of one goal, the next rejection blocks the
+  goal, with the last feedback in the reason, and settles the run with the reply,
+  as a blocked Goal does. Zero blocks at the first rejection. `/goal resume`
+  continues with a fresh budget: every goal change starts a new goal generation.
 - A review that cannot finish (the reviewer fails or records no valid verdict)
-  interrupts the agent with the reason. Interrupting the agent stops its reviewer.
+  blocks the goal the same way, with the error as the reason. Interrupting the
+  agent stops its reviewer.
 
-Each review is saved as a `psa.review` diagnostic log, excluded from model
-history, so a restarted worker neither reviews the same reply twice nor forgets
-earlier rejections.
+Each review is saved as a `psa.review` diagnostic log keyed by goal generation,
+excluded from model history, so a restarted worker neither reviews the same reply
+twice nor forgets earlier rejections.
 
 ## Subagent tools and core ancestry
 

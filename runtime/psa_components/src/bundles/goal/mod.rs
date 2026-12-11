@@ -1,8 +1,8 @@
 //! Per-agent goal mode. State is persisted in the agent's inherited event trace.
 mod state;
 
-pub(crate) use state::GoalOperation;
 pub use state::{GoalHandle, GoalState, GoalStatus, load_goal_state};
+pub(crate) use state::{GoalOperation, Runtime as GoalRuntime};
 
 use super::{Bundle, CleanupError, HookStage, InstallError, Installer};
 use crate::{
@@ -15,7 +15,7 @@ use psa_store::Session;
 /// A retained owner, not cloned when workers retire or agents fork.
 pub struct GoalBundle {
     interactive_only: bool,
-    runtime: state::Runtime,
+    runtime: GoalRuntime,
 }
 
 impl Default for GoalBundle {
@@ -28,7 +28,7 @@ impl GoalBundle {
     pub fn new(interactive_only: bool) -> Self {
         Self {
             interactive_only,
-            runtime: state::Runtime::new(),
+            runtime: GoalRuntime::new(),
         }
     }
 }

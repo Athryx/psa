@@ -23,10 +23,11 @@ but provide no automatic completion or Result:
   noninteractive agents install only `StopWithoutTools`, without Goal tools or continuation.
 - `TypedResult { schema, max_retries }`: require the schema-validated
   `record_result` tool to complete with a JSON result.
-- `Review { model, prompt, max_rejections }`: a hidden reviewer agent must approve
-  a reply without tool calls before it settles as the text Result; rejections
-  return feedback and the run continues, and exhausting `max_rejections`
-  interrupts without a Result. See
+- `Review { model, prompt, max_rejections }`: goal mode in which a hidden reviewer
+  agent must approve a reply without tool calls before a running goal completes
+  and the reply settles as the text Result; rejections return feedback and the run
+  continues, and exhausting `max_rejections` blocks the goal, settling like a
+  blocked Goal. Without a running goal, replies settle as with `StopWithoutTools`. See
   [reviewed completion](GOALS_AND_SUBAGENTS.md#reviewed-completion).
 
 These modes are mutually incompatible, including completion hooks inherited from

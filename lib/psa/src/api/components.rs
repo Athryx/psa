@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 /// Default number of result-correction retries for the TypedResult bundle.
 pub const DEFAULT_RESULT_RETRIES: u32 = 3;
 
-/// Default number of reviewer rejections before a Review agent is interrupted.
+/// Default number of reviewer rejections before a Review goal is blocked.
 pub const DEFAULT_REVIEW_REJECTIONS: u32 = 3;
 
 fn enabled() -> bool {
@@ -115,13 +115,14 @@ pub enum BundleConfig {
         #[serde(default = "default_result_retries")]
         max_retries: u32,
     },
-    /// Completion policy in which a hidden reviewer agent decides whether the
-    /// agent is done. Each time the agent replies without tool calls, a reviewer
-    /// with read-only file tools in the same working directory receives the
-    /// agent's request and final reply and records an approval or rejection.
-    /// Approval settles the run with that reply as its text Result; rejection
-    /// returns the reviewer's feedback to the agent, which keeps working.
-    /// Incompatible with StopWithoutTools, Goal, and TypedResult.
+    /// Goal mode in which a hidden reviewer agent, not the agent, decides when
+    /// the goal is complete. Goals are set with the `/goal` command; the agent
+    /// gets no goal tools. While a goal runs, each reply without tool calls goes
+    /// with the goal to a reviewer with read-only file tools in the same working
+    /// directory. Approval completes the goal and settles the run with that reply
+    /// as its text Result; rejection returns the reviewer's feedback to the agent,
+    /// which keeps working. Without a running goal, replies settle as with
+    /// StopWithoutTools. Incompatible with StopWithoutTools, Goal, and TypedResult.
     Review {
         /// Reviewer model and effort. `Parent` uses the reviewed agent's model
         /// policy. Defaults to `Global`, the session's model.
@@ -131,8 +132,8 @@ pub enum BundleConfig {
         /// its built-in reviewer system prompt. Defaults to none.
         #[serde(default)]
         prompt: Option<String>,
-        /// Rejections allowed in one run; the next interrupts the agent with the
-        /// reviewer's feedback as its reason. Defaults to three.
+        /// Rejections allowed for one goal; the next blocks the goal with the
+        /// reviewer's feedback as its reason, until it is resumed. Defaults to three.
         #[serde(default = "default_review_rejections")]
         max_rejections: u32,
     },

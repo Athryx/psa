@@ -4,7 +4,7 @@ mod mounts;
 use crate::image_hooks;
 use mounts::PreparedMounts;
 use psa::api::{
-    MAX_SANDBOX_SEED_BYTES, Mount, ProbeId, SandboxState,
+    MAX_SANDBOX_NAME_LEN, MAX_SANDBOX_SEED_BYTES, Mount, ProbeId, SandboxState,
     probes::{ContainerStatus, SandboxRequest, SandboxSpec},
     sandbox_seed_bytes,
 };
@@ -257,9 +257,10 @@ fn parse_status_line(line: &str) -> Option<ContainerStatus> {
 
 fn validate_spec(spec: &SandboxSpec) -> Result<()> {
     if !psa::api::is_valid_sandbox_name(&spec.name) {
-        return Err(invalid(
-            "sandbox name must be 1-64 ASCII letters, digits, '-', '_' or '.'",
-        ));
+        return Err(invalid(&format!(
+            "sandbox name must be 1-{MAX_SANDBOX_NAME_LEN} ASCII letters, digits, '-', '_' or '.', \
+ not starting with '-' or '.'"
+        )));
     }
     if spec.image.trim().is_empty() || spec.image.starts_with('-') {
         return Err(invalid("sandbox image must be a Docker image reference"));

@@ -425,11 +425,7 @@ impl WriteCursor {
             match &event.kind {
                 EventType::InferenceResultEnd(end) => add_usage(&mut usage, &end.usage)?,
                 EventType::DecisionCall(call) => add_decision_cost(&mut usage, call),
-                // A summary billed on its own agent reports nothing here; adding
-                // it would turn every known total into "unknown".
-                EventType::Compaction(compaction) if !compaction.usage.is_unreported() => {
-                    add_usage(&mut usage, &compaction.usage)?
-                }
+                EventType::Compaction(compaction) => add_usage(&mut usage, &compaction.usage)?,
                 _ => {}
             }
         }
@@ -629,6 +625,10 @@ pub(super) async fn load_segments(
     Ok(segments)
 }
 
+/// Add one call's usage to a running total. A call that reported nothing at
+/// all, such as a failed request or a summary billed on its own agent, adds
+/// nothing: one missing report must not turn every known total into unknown. A
+/// count missing from a call that reported others leaves that total unknown.
 pub(super) fn add_usage(total: &mut Usage, usage: &llm_api::api::Usage) -> Result<(), DbError> {
     fn add(a: Option<u64>, b: Option<u64>) -> Result<Option<u64>, DbError> {
         match (a, b) {
@@ -642,6 +642,10 @@ pub(super) fn add_usage(total: &mut Usage, usage: &llm_api::api::Usage) -> Resul
             _ => Ok(None),
         }
     }
+    if usage.is_unreported() {
+        return Ok(());
+    }
+
     total.input_tokens = add(total.input_tokens, usage.input_tokens)?;
     total.output_tokens = add(total.output_tokens, usage.output_tokens)?;
     total.total_tokens = add(total.total_tokens, usage.total_tokens)?;

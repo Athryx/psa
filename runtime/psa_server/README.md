@@ -414,8 +414,9 @@ payload. See [compaction](../../docs/COMPACTION.md) for behavior and limitations
 
 Runs can produce one durable `EventType::Result`: text through ordinary
 `StopWithoutTools` or inactive Goal completion, or JSON through
-`TypedResult { schema: ToolSchema, max_retries }`, or text approved by a hidden
-reviewer agent through `Review { model, prompt, max_rejections }`. These completion modes are
+`TypedResult { schema: ToolSchema, max_retries }`, or text through
+`Review { model, prompt, max_rejections }`, goal mode in which a hidden reviewer
+agent approves goal completion. These completion modes are
 mutually incompatible, including inherited default hooks. Configuring none is
 allowed but provides no automatic completion or Result. An interactive-only Goal
 bundle falls back to `StopWithoutTools` on noninteractive agents.

@@ -22,7 +22,7 @@ pub struct ProjectId(pub String);
 
 impl ProjectId {
     /// Maximum project ID length in bytes.
-    pub const MAX_LEN: usize = 256;
+    pub const MAX_LEN: usize = 1024;
 
     /// Reject blank IDs, surrounding whitespace, and IDs longer than [`Self::MAX_LEN`].
     pub fn validate(&self) -> Result<(), String> {
