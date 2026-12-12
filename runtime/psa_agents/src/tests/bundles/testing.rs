@@ -271,6 +271,7 @@ impl crate::factory::ComponentFactory for TestComponents {
         let bundle = match command {
             psa::api::AgentCommand::Compact { .. } => psa::api::BundleId::Compaction,
             psa::api::AgentCommand::Goal(_) => psa::api::BundleId::Goal,
+            psa::api::AgentCommand::Reprompt(_) => psa::api::BundleId::Reprompt,
         };
         if definition
             .bundles

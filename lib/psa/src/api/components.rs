@@ -171,6 +171,10 @@ pub enum BundleConfig {
         #[serde(default)]
         context_window: Option<u64>,
     },
+    /// Handles the `Reprompt` command, which sets a schedule for periodically
+    /// messaging the agent while it is idle, for always-on agents. Schedules
+    /// persist in the agent's trace and resume when the server restarts.
+    Reprompt,
 }
 
 impl BundleConfig {
@@ -194,6 +198,7 @@ impl BundleConfig {
             Self::Traces => BundleId::Traces,
             Self::WebSearch { .. } => BundleId::WebSearch,
             Self::DecisionModels { .. } => BundleId::DecisionModels,
+            Self::Reprompt => BundleId::Reprompt,
         }
     }
 
@@ -289,6 +294,8 @@ pub enum BundleId {
     WebSearch,
     /// Installs the CodeMode functions for calling decision models.
     DecisionModels,
+    /// Installs the `Reprompt` command and its idle-agent schedule.
+    Reprompt,
 }
 
 /// Identity of an installed native agent tool, independent of construction data.
@@ -497,6 +504,7 @@ mod tests {
             (BundleConfig::DirectMessages, BundleId::DirectMessages),
             (BundleConfig::MessageBoard, BundleId::MessageBoard),
             (BundleConfig::Traces, BundleId::Traces),
+            (BundleConfig::Reprompt, BundleId::Reprompt),
             (
                 BundleConfig::WebSearch {
                     backend: WebSearchBackend::Tavily,

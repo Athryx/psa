@@ -561,6 +561,7 @@ fn bundle_summary(id: BundleId) -> &'static str {
         BundleId::Compaction => "Summarizes older context near the context window",
         BundleId::Traces => "Lists sessions and exports them as traces",
         BundleId::WebSearch => "Web search and page extraction tools",
+        BundleId::Reprompt => "Reprompts the agent on a schedule while it is idle",
         BundleId::DecisionModels => "CodeMode functions for calling decision models",
     }
 }

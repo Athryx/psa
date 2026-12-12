@@ -132,6 +132,7 @@ async fn runtime_shutdown_cleans_retained_owners_and_reports_failures() {
         let runtime = Runtime {
             handle: sessions,
             task: tokio::spawn(manager.run()),
+            restore: tokio::spawn(async {}),
         };
         let result = runtime.shutdown().await;
         if matches!(behavior, CleanupBehavior::Ok) {

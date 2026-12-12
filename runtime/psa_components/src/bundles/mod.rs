@@ -14,6 +14,7 @@ pub mod goal;
 #[path = "../tests/bundles/lifecycle_tests.rs"]
 mod lifecycle_tests;
 pub mod messaging;
+pub mod reprompt;
 mod review;
 pub mod session;
 mod startup;
@@ -38,6 +39,7 @@ pub use file_tools::FileToolsBundle;
 pub use goal::GoalBundle;
 pub use messaging::{DirectMessagesBundle, MessageBoardBundle};
 pub use psa::api::BundleConfig;
+pub use reprompt::RepromptBundle;
 pub use review::ReviewBundle;
 pub use startup::StartupBundle;
 pub use stop_without_tools::StopWithoutToolsBundle;

@@ -446,6 +446,27 @@ impl RuntimeHandle {
         Ok(agent)
     }
 
+    /// Every agent in every session.
+    pub async fn list_all_agents(&self) -> Result<Vec<Agent>, RuntimeError> {
+        let mut cursor = self.database.read().await?;
+        let agents = cursor.list_all_agents().await?;
+        cursor.close().await?;
+        Ok(agents)
+    }
+
+    /// Read an agent's complete transcript, including inherited history.
+    pub async fn load_all_agent_events(
+        &self,
+        session: SessionId,
+        agent: AgentId,
+    ) -> Result<Vec<api::events::Event>, RuntimeError> {
+        let mut cursor = self.database.read().await?;
+        cursor.require_agent_session(session, agent).await?;
+        let events = cursor.load_all_events(agent).await?;
+        cursor.close().await?;
+        Ok(events)
+    }
+
     /// Read an agent's transcript, including inherited history, without mutation.
     pub async fn load_agent_events(
         &self,
@@ -627,6 +648,39 @@ impl RuntimeHandle {
     ) -> Result<api::RequestAccepted, RuntimeError> {
         self.commands
             .submit_if_not_interrupted(session, agent, request)
+            .await
+            .map_err(|_| RuntimeError::Unavailable)?
+    }
+
+    /// Start a run with a harness message only if the agent is idle and has
+    /// no worker; `None` means the agent was busy or interrupted. For
+    /// background schedules that must never steer, queue, or restart.
+    pub async fn submit_if_idle(
+        &self,
+        session: SessionId,
+        agent: AgentId,
+        content: Vec<llm_api::api::ContentBlock>,
+        description: String,
+    ) -> Result<Option<api::RequestAccepted>, RuntimeError> {
+        if content.is_empty() {
+            return Err(RuntimeError::Invalid(
+                "message content must not be empty".into(),
+            ));
+        }
+        self.commands
+            .submit_if_idle(session, agent, content, description)
+            .await
+            .map_err(|_| RuntimeError::Unavailable)?
+    }
+
+    /// Start a session's shared components if needed and return their handle,
+    /// for factories restoring background work without an agent request.
+    pub async fn ensure_session_components(
+        &self,
+        session: SessionId,
+    ) -> Result<crate::factory::SessionComponentsHandle, RuntimeError> {
+        self.commands
+            .ensure_session_components(session)
             .await
             .map_err(|_| RuntimeError::Unavailable)?
     }

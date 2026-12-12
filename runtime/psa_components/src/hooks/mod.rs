@@ -7,6 +7,7 @@ pub mod default_startup;
 pub mod extra_system_prompt;
 pub mod goal;
 pub mod project_context;
+pub mod reprompt;
 pub mod require_result;
 pub mod review;
 pub mod session_model_update;

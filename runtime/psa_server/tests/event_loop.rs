@@ -10,6 +10,8 @@ mod fake_probe;
 mod library_features;
 #[path = "event_loop/model_choices.rs"]
 mod model_choices;
+#[path = "event_loop/reprompt.rs"]
+mod reprompt_features;
 #[path = "event_loop/results.rs"]
 mod result_features;
 #[path = "event_loop/review.rs"]
@@ -161,6 +163,8 @@ struct Harness {
     db: Database,
     client: wire::Client,
     address: std::net::SocketAddr,
+    /// The fake inference server, which outlives a stopped psa server.
+    fake_address: std::net::SocketAddr,
     requests: mpsc::UnboundedReceiver<Value>,
     scripts: Arc<Mutex<VecDeque<Script>>>,
     stop: oneshot::Sender<()>,
@@ -270,6 +274,7 @@ impl Harness {
             db,
             client,
             address,
+            fake_address,
             requests: received,
             scripts,
             stop,

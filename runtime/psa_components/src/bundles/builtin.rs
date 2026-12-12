@@ -3,8 +3,9 @@
 use super::{
     AskQuestionBundle, BashBundle, CodeModeBundle, CompactionBundle, DecisionModelsBundle,
     DirectMessagesBundle, DynBundle, ExtraSystemPromptBundle, FileToolsBundle, GoalBundle,
-    InstallError, InstalledComponents, MessageBoardBundle, ReviewBundle, StartupBundle,
-    StopWithoutToolsBundle, SubagentsBundle, TracesBundle, TypedResultBundle, WebSearchBundle,
+    InstallError, InstalledComponents, MessageBoardBundle, RepromptBundle, ReviewBundle,
+    StartupBundle, StopWithoutToolsBundle, SubagentsBundle, TracesBundle, TypedResultBundle,
+    WebSearchBundle,
     session::{SessionBundleHandle, SessionBundleResources},
     subagents::ChildTemplate,
     validate_completion_config,
@@ -123,6 +124,12 @@ impl BuiltinComponents {
                     resources,
                 ))
             }
+            BundleConfig::Reprompt => {
+                let resources = resources.ok_or_else(|| {
+                    InstallError::new("Reprompt requires session bundle resources")
+                })?;
+                Box::new(RepromptBundle::with_session(resources))
+            }
         };
         Ok(bundle)
     }
@@ -176,6 +183,7 @@ pub fn require_command_support(
     let (name, bundle) = match command {
         AgentCommand::Compact { .. } => ("Compact", BundleId::Compaction),
         AgentCommand::Goal(_) => ("Goal", BundleId::Goal),
+        AgentCommand::Reprompt(_) => ("Reprompt", BundleId::Reprompt),
     };
     let installs_handler = |config: &BundleConfig| match config {
         // Interactive-only Goal installs only its stopping policy on
@@ -228,13 +236,23 @@ impl ComponentFactory for BuiltinComponents {
         require_command_support(definition, interactive, command)
     }
 
-    /// Messaging agents, and children of Subagents parents, share the session coordinator.
+    /// Messaging agents, and children of Subagents parents, share the session
+    /// coordinator; Reprompt agents share its scheduler.
     fn needs_session_components(
         &self,
         definition: &AgentDefinition,
         parent: Option<&AgentDefinition>,
     ) -> bool {
-        uses_messaging(definition) || parent.is_some_and(uses_messaging)
+        uses_messaging(definition)
+            || parent.is_some_and(uses_messaging)
+            || definition
+                .bundles
+                .iter()
+                .any(|bundle| bundle.id() == BundleId::Reprompt)
+    }
+
+    fn restore(&self, runtime: RuntimeHandle) -> BoxFuture<'static, ()> {
+        Box::pin(super::reprompt::restore_schedules(runtime))
     }
 
     fn start_session(

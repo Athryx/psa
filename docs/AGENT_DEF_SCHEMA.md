@@ -86,7 +86,7 @@ enum ModelSelection {
 enum EffortSelection { Fixed(Effort), Parent, Global }
 
 enum BundleConfig {
-    Bash, Subagents, DirectMessages, MessageBoard, CodeMode, Traces, StopWithoutTools,
+    Bash, Subagents, DirectMessages, MessageBoard, CodeMode, Traces, StopWithoutTools, Reprompt,
     Startup { base_prompt: bool, project_context: bool, cwd: bool, skills: bool },
     ExtraSystemPrompt { prompt: String },
     FileTools { read_only: bool, search: bool },
@@ -217,6 +217,10 @@ The equivalent TOML is:
 ```toml
 bundles = [{ Startup = { cwd = false } }, { ExtraSystemPrompt = { prompt = "Follow the project conventions." } }, "StopWithoutTools"]
 ```
+
+`Reprompt` takes no payload. It handles the `Reprompt` command, which sets a
+per-agent schedule for messaging the agent while it is idle; schedules persist in
+the trace and resume after a server restart. See [reprompt](REPROMPT.md).
 
 `Compaction {}` defaults to a 16384-token reserve and 20000 recent tokens.
 Generated server defaults enable it; see [compaction](COMPACTION.md) for hidden

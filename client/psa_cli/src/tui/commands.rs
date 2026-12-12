@@ -12,8 +12,8 @@ use client_shared::{
 };
 use llm_api::providers::{Effort, ModelConfig};
 use psa::api::{
-    Agent, AgentCommand, AgentState, GoalCommand, ModelInfo, ModelKind, ModelUsage, Probe, Sandbox,
-    Session, UpdateSession,
+    Agent, AgentCommand, AgentState, GoalCommand, ModelInfo, ModelKind, ModelUsage, Probe,
+    RepromptCommand, Sandbox, Session, UpdateSession,
 };
 use std::sync::Arc;
 
@@ -194,6 +194,10 @@ impl App {
             CommandId::Goal => {
                 self.run_agent_command(AgentCommand::Goal(GoalCommand::parse(&arguments)));
             }
+            CommandId::Reprompt => match RepromptCommand::parse(&arguments) {
+                Ok(command) => self.run_agent_command(AgentCommand::Reprompt(command)),
+                Err(message) => self.set_error(message),
+            },
             CommandId::Resume => {
                 let view = self.view.as_ref().unwrap();
                 self.network.resume_session(view.session_id);

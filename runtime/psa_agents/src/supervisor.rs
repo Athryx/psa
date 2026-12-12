@@ -82,6 +82,7 @@ pub enum RuntimeError {
 pub struct Runtime {
     pub handle: RuntimeHandle,
     task: JoinHandle<Result<(), RuntimeError>>,
+    restore: JoinHandle<()>,
 }
 
 impl Runtime {
@@ -169,13 +170,17 @@ impl Runtime {
             shutdown_reply: None,
             cleanup_failed: false,
         };
+        let task = tokio::spawn(manager.run());
+        let restore = tokio::spawn(handle.components().restore(handle.clone()));
         Ok(Self {
             handle,
-            task: tokio::spawn(manager.run()),
+            task,
+            restore,
         })
     }
 
     pub async fn shutdown(self) -> Result<(), RuntimeError> {
+        self.restore.abort();
         let _ = self.handle.commands.shutdown().await;
         self.task.await.map_err(|_| RuntimeError::CleanupFailed)?
     }
@@ -323,6 +328,22 @@ pub enum SupervisorCommand {
         request: AgentRequest,
         #[reply]
         reply: oneshot::Sender<Result<RequestAccepted, RuntimeError>>,
+    },
+    /// Start a run with a harness message only if the agent is idle with no
+    /// worker; yields `None` instead of steering, queueing, or restarting.
+    SubmitIfIdle {
+        session: SessionId,
+        agent: AgentId,
+        content: Vec<llm_api::api::ContentBlock>,
+        description: String,
+        #[reply]
+        reply: oneshot::Sender<Result<Option<RequestAccepted>, RuntimeError>>,
+    },
+    /// Start a session's shared components if they are not running yet.
+    EnsureSessionComponents {
+        session: SessionId,
+        #[reply]
+        reply: oneshot::Sender<Result<SessionComponentsHandle, RuntimeError>>,
     },
     /// Report worker state and select queued work, continuation, or stop.
     Boundary {
@@ -781,6 +802,22 @@ impl Supervisor {
                     .await;
                 let _ = reply.send(result);
             }
+            SupervisorCommand::SubmitIfIdle {
+                session,
+                agent,
+                content,
+                description,
+                reply,
+            } => {
+                let result = self
+                    .submit_if_idle(session, agent, content, description)
+                    .await;
+                let _ = reply.send(result);
+            }
+            SupervisorCommand::EnsureSessionComponents { session, reply } => {
+                let result = self.ensure_session_components(session).await;
+                let _ = reply.send(result);
+            }
             SupervisorCommand::SubscribeSteering {
                 session,
                 agent,
@@ -996,6 +1033,48 @@ impl Supervisor {
             }
         }
         Ok(resumed)
+    }
+
+    async fn submit_if_idle(
+        &mut self,
+        session: SessionId,
+        agent: AgentId,
+        content: Vec<llm_api::api::ContentBlock>,
+        description: String,
+    ) -> Result<Option<RequestAccepted>, RuntimeError> {
+        if self.workers.contains_key(&agent) || self.runs.contains_key(&agent) {
+            return Ok(None);
+        }
+        let mut cursor = self.db.read().await?;
+        let snapshot = cursor.require_agent_session(session, agent).await?;
+        cursor.close().await?;
+        if snapshot.state != AgentState::Idle {
+            return Ok(None);
+        }
+
+        // The supervisor handles one command at a time, so nothing can start
+        // the agent between this check and the enqueue.
+        let request = AgentRequest::Message {
+            delivery: MessageDelivery::Queue,
+            content,
+            source: None,
+        };
+        self.submit_request(session, agent, request, false, Some(description))
+            .await
+            .map(Some)
+    }
+
+    async fn ensure_session_components(
+        &mut self,
+        session: SessionId,
+    ) -> Result<SessionComponentsHandle, RuntimeError> {
+        if self.shutting_down {
+            return Err(RuntimeError::Unavailable);
+        }
+        let mut cursor = self.db.read().await?;
+        cursor.get_session(session).await?;
+        cursor.close().await?;
+        Ok(self.ensure_session_resources(session))
     }
 
     async fn submit_request(

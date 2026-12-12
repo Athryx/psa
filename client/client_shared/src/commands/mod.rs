@@ -26,6 +26,7 @@ pub enum CommandId {
     Board,
     Compact,
     Goal,
+    Reprompt,
     Resume,
     Rename,
     Fork,
@@ -248,6 +249,24 @@ const GOAL_SUBCOMMANDS: &[Subcommand] = &[
     },
 ];
 
+const REPROMPT_SUBCOMMANDS: &[Subcommand] = &[
+    Subcommand {
+        name: "pause",
+        description: "Stop reprompting but keep the schedule",
+        text: None,
+    },
+    Subcommand {
+        name: "resume",
+        description: "Reactivate a paused or forked schedule",
+        text: None,
+    },
+    Subcommand {
+        name: "clear",
+        description: "Drop the schedule",
+        text: None,
+    },
+];
+
 const SANDBOX_SUBCOMMANDS: &[Subcommand] = &[
     Subcommand {
         name: "start",
@@ -373,6 +392,19 @@ pub const COMMANDS: &[CommandSpec] = &[
             options: GOAL_SUBCOMMANDS,
             bare: Some("Show the current goal"),
             text: Some("new goal"),
+        }),
+        scope: CommandScope::Agent,
+        transcript: TranscriptRecord::Server,
+        frontends: ALL_FRONTENDS,
+    },
+    CommandSpec {
+        id: CommandId::Reprompt,
+        name: "reprompt",
+        description: "Reprompt this idle agent on a schedule: INTERVAL[~JITTER] [--while-parent-busy] PROMPT; pause, resume, or clear it",
+        arguments: Arguments::Subcommands(SubcommandSet {
+            options: REPROMPT_SUBCOMMANDS,
+            bare: Some("Show the current schedule"),
+            text: Some("10m~1m prompt"),
         }),
         scope: CommandScope::Agent,
         transcript: TranscriptRecord::Server,

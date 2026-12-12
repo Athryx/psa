@@ -210,6 +210,7 @@ fn build_subcommand_menu(
 fn subcommand_title(id: CommandId) -> &'static str {
     match id {
         CommandId::Goal => "Agent goal",
+        CommandId::Reprompt => "Reprompt schedule",
         CommandId::Sandbox => "Session sandbox",
         CommandId::Server => "Local server",
         _ => "Options",

@@ -172,7 +172,8 @@ fn only_commands_that_change_the_agent_or_session_are_saved() {
     assert_eq!(
         saved,
         [
-            "model", "refresh", "effort", "compact", "goal", "rename", "fork", "sandbox"
+            "model", "refresh", "effort", "compact", "goal", "reprompt", "rename", "fork",
+            "sandbox"
         ]
     );
     assert_eq!(CommandId::Goal.spec().transcript, TranscriptRecord::Server);

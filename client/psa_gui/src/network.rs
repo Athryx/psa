@@ -1859,6 +1859,46 @@ pub fn submit_goal(
     }
 }
 
+/// Steers `/reprompt` to an existing agent; invalid arguments keep the draft
+/// and report why.
+pub fn submit_reprompt(
+    ui: Signal<Ui>,
+    target: TranscriptTarget,
+    arguments: String,
+) -> impl std::future::Future<Output = ()> {
+    let parsed = RepromptCommand::parse(&arguments);
+    let sent = parsed
+        .clone()
+        .ok()
+        .map(|command| send_agent_command(ui, target, AgentCommand::Reprompt(command)));
+    async move {
+        let mut ui = ui;
+        let Some(sent) = sent else {
+            if let Err(message) = parsed {
+                ui.write().error = Some(message);
+            }
+            return;
+        };
+        let Some(result) = sent.await else {
+            return;
+        };
+        let mut state = ui.write();
+        match result.outcome {
+            CommandOutcome::Succeeded => state.notice = result.output,
+            CommandOutcome::Interrupted => {
+                state.notice = Some("Reprompt change interrupted.".into())
+            }
+            CommandOutcome::Failed => {
+                state.error = Some(
+                    result
+                        .output
+                        .unwrap_or_else(|| "Reprompt change failed.".into()),
+                )
+            }
+        }
+    }
+}
+
 /// Steers an agent command and waits for its result. The draft clears only if
 /// unchanged since the command was captured; rejected commands keep it for
 /// editing. `None` when the command could not be sent or the UI moved on.

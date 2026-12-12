@@ -186,6 +186,9 @@ pub enum AgentCommand {
     /// Shows or changes the agent's goal. Requires the `Goal` bundle, installed
     /// for this agent under its `interactive_only` policy.
     Goal(GoalCommand),
+    /// Shows or changes the agent's reprompt schedule. Requires the
+    /// `Reprompt` bundle.
+    Reprompt(crate::api::RepromptCommand),
 }
 
 impl AgentCommand {
@@ -194,6 +197,7 @@ impl AgentCommand {
         match self {
             Self::Compact { .. } => "compact",
             Self::Goal(_) => "goal",
+            Self::Reprompt(_) => "reprompt",
         }
     }
 
@@ -202,6 +206,7 @@ impl AgentCommand {
         match self {
             Self::Compact { instructions } => instructions.clone().unwrap_or_default(),
             Self::Goal(command) => command.args(),
+            Self::Reprompt(command) => command.args(),
         }
     }
 }

@@ -41,6 +41,14 @@ pub trait ComponentFactory: Send + Sync + 'static {
         providers: psa_models::ProviderRegistry,
     ) -> Box<dyn SessionComponents>;
 
+    /// Restart background work that components persist outside any request,
+    /// such as schedules saved in agent traces. The runtime runs it once,
+    /// after it starts, alongside requests. The default restores nothing.
+    fn restore(&self, runtime: RuntimeHandle) -> BoxFuture<'static, ()> {
+        let _ = runtime;
+        Box::pin(async {})
+    }
+
     /// Construct and install the bundles a definition selects.
     fn install<'a>(
         &'a self,

@@ -122,8 +122,9 @@ components in either crate.
 
 `ComponentFactory` (in `psa_agents::factory`) is the only way the runtime
 obtains components. It validates bundle selections, decides which commands a
-definition supports, starts session-shared components, and installs an
-agent's bundles. `psa_components::bundles::BuiltinComponents` implements it;
+definition supports, starts session-shared components, installs an agent's
+bundles, and restores background work components persist (such as reprompt
+schedules) once when the runtime starts. `psa_components::bundles::BuiltinComponents` implements it;
 `psa_agents::bundles::testing::TestComponents` is a fake for runtime tests.
 
 `ConfigDiscovery` (in `psa_agents::config_discovery`) is how the runtime reads

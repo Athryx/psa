@@ -595,6 +595,10 @@ fn run_command(
             spawn(network::submit_goal(ui, target, arguments));
             return;
         }
+        CommandId::Reprompt => {
+            spawn(network::submit_reprompt(ui, target, arguments));
+            return;
+        }
         CommandId::Refresh => {
             refresh(ui, target, &arguments);
             return;
@@ -658,6 +662,7 @@ fn run_command(
         | CommandId::SelectAgent
         | CommandId::Compact
         | CommandId::Goal
+        | CommandId::Reprompt
         | CommandId::Refresh => {}
     }
 }
