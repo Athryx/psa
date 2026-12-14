@@ -18,33 +18,34 @@ function createHoveredWheelRouter(document, window) {
         const current = position(node, axis);
         return maximum - minimum > 1 && (delta < 0 ? current > minimum + 0.5 : current < maximum - 0.5);
     };
-    const candidates = (target, boundary, pane, dialog) => {
-        const result = [];
-        const add = node => {
-            if (node && !result.includes(node)) result.push(node);
+    // Resolve both axes on one walk. Only search sibling regions when the
+    // hovered element and its ancestors cannot take the whole gesture.
+    const choose = (target, boundary, pane, dialog, dx, dy) => {
+        let horizontal = null, vertical = null;
+        const consider = node => {
+            if (!node) return;
+            const computed = style(node);
+            if (dx && scrollStyle(computed.overflowX)) {
+                horizontal = node;
+                if (canMove(node, 'x', dx)) dx = 0;
+            }
+            if (dy && scrollStyle(computed.overflowY)) {
+                vertical = node;
+                if (canMove(node, 'y', dy)) dy = 0;
+            }
         };
         for (let node = target; node; node = node.parentElement) {
-            const computed = style(node);
-            if (scrollStyle(computed.overflowY) || scrollStyle(computed.overflowX)) add(node);
+            consider(node);
+            if (!dx && !dy) return { horizontal, vertical };
             if (node === boundary) break;
         }
-        // Composer and tab chrome are siblings of the transcript, not ancestors.
-        // A long textarea/popup still wins while it has room in this direction.
-        if (pane) add(pane.querySelector('[data-active="true"] .transcript'));
+        // Short prompts and tab chrome can route to the active transcript.
+        if (pane) consider(pane.querySelector('[data-active="true"] .transcript'));
         if (dialog) {
-            add(dialog.querySelector('.settings-content'));
-            add(dialog);
+            consider(dialog.querySelector('.settings-content'));
+            if (dx || dy) consider(dialog);
         }
-        return result;
-    };
-    const supportsAxis = (node, axis) => {
-        const computed = style(node);
-        return scrollStyle(axis === 'y' ? computed.overflowY : computed.overflowX);
-    };
-    const choose = (nodes, axis, delta) => {
-        if (!delta) return null;
-        const ports = nodes.filter(node => supportsAxis(node, axis));
-        return ports.find(node => canMove(node, axis, delta)) || ports.at(-1) || null;
+        return { horizontal, vertical };
     };
     const pixels = (delta, mode, legacyDelta, node, axis) => {
         if (!delta) return 0;
@@ -79,7 +80,6 @@ function createHoveredWheelRouter(document, window) {
         const backdrop = target.closest('.modal-backdrop');
         const pane = dialog || backdrop ? null : target.closest('.pane');
         const boundary = dialog || backdrop || pane || target.closest('.sidebar') || target.closest('.shell');
-        const nodes = candidates(target, boundary, pane, dialog);
         let sourceX = 'x';
         const tabs = target.closest('.tabs');
         if (!dx && dy && (event.shiftKey || (tabs && tabs.scrollWidth > tabs.clientWidth + 1))) {
@@ -87,8 +87,7 @@ function createHoveredWheelRouter(document, window) {
             dy = 0;
             sourceX = 'y';
         }
-        const horizontal = choose(nodes, 'x', dx);
-        const vertical = choose(nodes, 'y', dy);
+        const { horizontal, vertical } = choose(target, boundary, pane, dialog, dx, dy);
         if (!horizontal && !vertical && !pane && !dialog && !backdrop && !target.closest('.sidebar')) return;
         event.preventDefault();
         event.stopPropagation();

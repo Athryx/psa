@@ -86,7 +86,12 @@ function fixture(kind = 'divider', axis = 'horizontal') {
     window.clearTimeout = id => timers.delete(id);
     const document = { getElementById: id => nodes.get(id), documentElement: shell };
     const source = fs.readFileSync(path.join(__dirname, 'interaction.js'), 'utf8');
-    const context = vm.createContext({ window, document, MutationObserver });
+    const frames = new Map();
+    const context = vm.createContext({
+        window, document, MutationObserver,
+        requestAnimationFrame(callback) { frames.set(++nextTimer, callback); return nextTimer; },
+        cancelAnimationFrame(id) { frames.delete(id); },
+    });
     vm.runInContext(source, context);
     const commits = [];
     let disposed = 0;
@@ -101,7 +106,8 @@ function fixture(kind = 'divider', axis = 'horizontal') {
         update: (changes, revision = 0) => api.update('token', { ...options, ...changes }, revision),
         input(value) { element.value = String(value); return element.dispatch('input'); },
         flush() {
-            const pending = [...timers.values()];
+            const pending = [...frames.values(), ...timers.values()];
+            frames.clear();
             timers.clear();
             for (const callback of pending) callback();
         },
@@ -128,18 +134,22 @@ test('range previews natively for an entire drag and publishes only its final va
     const f = fixture('range');
     const down = f.start();
     assert.equal(down.prevented, false, 'the native slider retains its default action');
-    assert.equal(f.element.captures, 1);
+    assert.equal(f.element.captures, 0, 'the browser owns native thumb tracking');
     for (let value = 15; value <= 21; value++) {
         assert.equal(f.input(value).stopped, true, 'no delegated renderer input');
-        assert.equal(f.shell.style.getPropertyValue('--psa-transcript-font-size'), `${value}px`);
+        if (value === 15) {
+            assert.equal(f.shell.style.getPropertyValue('--psa-transcript-font-size'), '');
+            continue;
+        }
         f.flush();
+        assert.equal(f.shell.style.getPropertyValue('--psa-transcript-font-size'), `${value}px`);
         assert.deepEqual(f.commits, []);
     }
     f.end();
     assert.deepEqual(f.commits, [{ value: 21, revision: 1 }]);
     f.element.dispatch('change');
     assert.equal(f.commits.length, 1);
-    assert.equal(f.element.releases, 1);
+    assert.equal(f.element.releases, 0);
     assert.equal(f.window.listenerCount(), 0);
 });
 

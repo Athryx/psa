@@ -1,5 +1,6 @@
 :root {
   color-scheme:dark;
+  scrollbar-color:#535e79 var(--panel);
   --bg:#111318;
   --panel:#191c24;
   --raised:#222632;
@@ -182,8 +183,8 @@ textarea {
 }
 .probe-entry { margin:14px 0 }
 .probe-row { display:flex; align-items:center; gap:6px; min-width:0 }
-.probe-row .probe-name { min-width:0 }
-.probe-row .probe-name-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.probe-row > .probe-name { min-width:0 }
+.probe-row > .probe-name .probe-name-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .probe-meta { font-size:11px; margin-left:auto; white-space:nowrap }
 .probe-badge { font-size:10px; border:1px solid var(--line); border-radius:4px; padding:0 4px; color:var(--muted) }
 .probe-dot { width:8px; height:8px; border-radius:50%; flex:none; background:var(--muted) }
@@ -201,13 +202,13 @@ textarea {
 .sandbox-new { font-size:12px; padding:2px 8px }
 .modal-actions .danger { color:var(--error) }
 .modal-actions .inline-spinner { margin-right:auto; align-self:center }
-.sandbox-create { display:flex; flex-direction:column; gap:6px }
+.sandbox-create > label:first-of-type { margin-top:0 }
 .sandbox-mounts-heading { font-size:13px; margin:16px 0 8px }
 .sandbox-mount-title { min-width:0 }
 /* Path text box with a Browse button that opens the directory browser. */
 .path-input { display:grid; grid-template-columns:1fr auto; gap:6px; align-items:center }
 .path-browse { border-color:var(--line); white-space:nowrap }
-.modal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:20px }
+.modal-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:20px }
 .modal-actions button:not(.primary) { border-color:var(--line) }
 /* Fixed size, so the dialog never resizes while directories load. */
 .settings.file-browser { width:min(560px,100%); height:min(560px,85vh); display:flex; flex-direction:column; gap:10px }
@@ -227,6 +228,7 @@ textarea {
 .sandbox-mount .profile-select { white-space:nowrap }
 .settings .sandbox-mount label { margin:12px 0 6px }
 .error {
+  overflow-wrap:anywhere;
   color:var(--error)
 }
 .workspace {
@@ -974,8 +976,8 @@ textarea {
   min-width:0;
   max-width:45%;
 }
-.composer-status-probe .probe-name { min-width:0; vertical-align:top; }
-.composer-status-probe .probe-name-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.composer-status-probe > .probe-name { min-width:0; vertical-align:top; }
+.composer-status-probe > .probe-name .probe-name-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .composer-status-details {
   flex:none;
   max-width:65%;
@@ -1062,8 +1064,12 @@ textarea {
 .modal-backdrop {
   position:fixed;
   inset:0;
-  /* Modals may be mounted inside smaller text, such as the details panel. */
-  font-size:14px;
+  /* A trigger may live inside a muted status line or a wrapping sidebar value. */
+  font:14px/1.55 system-ui,sans-serif;
+  color:var(--text);
+  text-align:left;
+  white-space:normal;
+  overflow-wrap:normal;
   background:#0009;
   display:grid;
   place-items:center;
@@ -1106,7 +1112,8 @@ textarea {
   padding-bottom:12px;
   border-bottom:1px solid var(--line)
 }
-.modal-header h2 {
+.settings > .modal-header h2 {
+  overflow-wrap:anywhere;
   margin:0;
   font-size:17px;
   font-weight:600;
@@ -1485,10 +1492,25 @@ textarea {
 }
 
 .agent-info { width:min(520px,100%); }
-.info-grid { display:grid; grid-template-columns:1fr auto; gap:10px 24px; }
+/* Reserve room for labels before allocating the remaining space to paths and IDs. */
+.info-grid { display:grid; grid-template-columns:fit-content(42%) minmax(0,1fr); gap:10px 24px; }
 .info-grid dt { color:var(--muted); }
 .info-grid dt.info-detail { padding-left: 1.25rem; }
 .info-grid dd { margin:0; text-align:right; overflow-wrap:anywhere; }
+.probe-info { width:min(640px,100%) }
+.probe-info > .info-grid > dd { text-align:left }
+.probe-info > .info-grid > dd > div + div { margin-top:6px }
+.probe-info .modal-actions { padding-top:16px; border-top:1px solid var(--line) }
+@media (max-width:520px) {
+  .modal-backdrop { padding:10px }
+  .settings { padding:16px }
+  .settings-layout { flex-direction:column }
+  .settings-nav { width:100%; flex-direction:row; overflow-x:auto }
+  .settings-nav button { flex:none }
+  .probe-info > .info-grid { grid-template-columns:minmax(0,1fr); gap:2px }
+  .probe-info > .info-grid > dt:not(:first-child) { margin-top:10px }
+  .probe-info > .info-grid > dt.info-detail { padding-left:0 }
+}
 
 .keybinds h4 { margin: 1.4rem 0 .5rem; }
 .keybind-list { margin: 0; }
@@ -1503,8 +1525,8 @@ textarea {
 .probe-name:hover::before { background: var(--raised); }
 /* Floated first so it shares the path's first line, left of the + button. */
 .folder-probe { float: right; max-width: 45%; margin-left: 8px; color: var(--muted); font-size: 12px; }
-.folder-probe .probe-name { min-width: 0; }
-.folder-probe .probe-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-probe > .probe-name { min-width: 0; }
+.folder-probe > .probe-name .probe-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Agent information window. */
 .agent-info-wide { width:min(780px,100%); height:min(680px,90vh); display:flex; flex-direction:column; overflow:hidden }
@@ -1524,13 +1546,13 @@ textarea {
 .info-description { margin:0 0 12px; color:var(--muted) }
 .info-badges { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px }
 .info-badge { font-size:12px; padding:2px 8px; border-radius:6px; background:var(--raised); color:var(--muted) }
-.info-columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:0 16px }
+.info-columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr)); gap:0 16px }
 .info-section { margin-bottom:14px; padding:12px 14px; border:1px solid var(--line); border-radius:10px; background:color-mix(in srgb,var(--bg) 40%,transparent) }
 .info-section h4, .hook-stage h4, .bundle-card h4 { margin:0; font-size:12px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--muted) }
 .info-section > h4 { margin-bottom:10px }
 .info-section .info-grid { gap:7px 16px }
 .info-path { font-family:ui-monospace,monospace; font-size:12px }
-.usage-columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:7px 28px; align-items:start }
+.usage-columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr)); gap:7px 28px; align-items:start }
 .info-number { font-variant-numeric:tabular-nums }
 .info-grid .info-total { font-weight:600; color:var(--text) }
 .info-table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums }

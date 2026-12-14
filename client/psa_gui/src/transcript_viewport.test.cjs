@@ -478,3 +478,27 @@ test('the actual Dioxus eval bridge stays alive until disposal and cleans up obs
     assert.equal(disconnected, 2);
     assert.equal(f.handlers.scroll, undefined);
 });
+
+test('steady scrolling reuses the mounted window and only probes row boundaries', () => {
+    const f = fixture({ start: 850, following: true });
+    let scans = 0, reads = 0, navScans = 0;
+    const entries = [850, 950, 985].map(index => ({ dataset: { navIndex: String(index) } }));
+    f.root.parentElement = { querySelectorAll() { navScans++; return entries; } };
+    f.root.querySelectorAll = () => { scans++; return f.mounted(); };
+    for (const row of f.mounted()) {
+        const measure = row.getBoundingClientRect;
+        row.getBoundingClientRect = () => { reads++; return measure(); };
+    }
+    f.flush();
+    reads = 0;
+    for (let step = 0; step < 20; step++) f.wheel(-30);
+    assert.equal(scans, 1);
+    assert.equal(navScans, 1);
+    assert.ok(reads <= 20 * 18, 'two binary searches per frame');
+    assert.equal(entries[1].dataset.current, 'true');
+    entries.push({ dataset: { navIndex: '980' } });
+    f.notify();
+    assert.equal(scans, 2);
+    assert.equal(entries[3].dataset.current, 'true');
+    assert.equal(entries[1].dataset.current, undefined);
+});

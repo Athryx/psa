@@ -280,3 +280,26 @@ test('Follow activity clicks use native ordering only when their own transcript 
     assert.equal(f.panes[0].transcript.events.length, 0);
     assert.equal(f.click(f.panes[0].textarea).defaultPrevented, false);
 });
+
+test('ordinary wheel movement stops looking for targets at the hovered scroller', () => {
+    const f = fixture();
+    const { pane, transcript } = f.panes[0];
+    const text = new f.Element('message', transcript);
+    f.hover(text);
+    const inspected = [];
+    f.window.getComputedStyle = node => { inspected.push(node); return node.computed; };
+    pane.querySelector = () => assert.fail('the hovered transcript can already scroll');
+    f.wheel();
+    assert.equal(transcript.scrollTop, 140);
+    assert.deepEqual(inspected, [text, transcript]);
+});
+
+test('a diagonal gesture can scroll code horizontally and its transcript vertically', () => {
+    const f = fixture();
+    const { transcript } = f.panes[0];
+    const code = new f.Element('code', transcript, { computed: { overflowX: 'auto' }, scrollWidth: 900 });
+    f.hover(code);
+    f.wheel({ deltaX: 15, deltaY: 20 });
+    assert.equal(code.scrollLeft, 15);
+    assert.equal(transcript.scrollTop, 120);
+});

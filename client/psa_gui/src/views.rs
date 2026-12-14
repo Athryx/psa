@@ -412,7 +412,7 @@ pub(crate) fn ProbeName(id: ProbeId) -> Element {
         }
         if open() {
             div { class: "modal-backdrop", onclick: move |event| { event.stop_propagation(); open.set(false); confirm_delete.set(false); if let Some(node) = trigger() { spawn(async move { let _ = node.set_focus(true).await; }); } },
-                section { class: "settings agent-info", role: "dialog", "aria-modal": "true", "aria-label": "Probe information", tabindex: "-1",
+                section { class: "settings probe-info", role: "dialog", "aria-modal": "true", "aria-label": "Probe information", tabindex: "-1",
                     onclick: move |event| event.stop_propagation(),
                     onmounted: move |event| { spawn(async move { let _ = event.data().set_focus(true).await; }); },
                     onkeydown: move |event| { if event.key() == Key::Escape { event.prevent_default(); event.stop_propagation(); open.set(false); confirm_delete.set(false); if let Some(node) = trigger() { spawn(async move { let _ = node.set_focus(true).await; }); } } },

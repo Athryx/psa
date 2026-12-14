@@ -336,8 +336,8 @@ fn settings_decision_model_tab_lists_only_decision_models_pinned_first() {
     let mut dom = VirtualDom::new(decision_settings_test_root).with_root_context(bootstrap);
     dom.rebuild_in_place();
     // Without the modal fixture's outer div, ids are one lower than there:
-    // model favorites is 5 and decision model favorites is 6.
-    click(&dom, 6);
+    // model favorites is 6 and decision model favorites is 7.
+    click(&dom, 7);
     dom.render_immediate_to_vec();
     let html = dioxus_ssr::render(&dom);
     assert!(html.contains("<h3>Decision model favorites</h3>"), "{html}");
@@ -538,7 +538,7 @@ fn settings_keybinds_navigation_renders_read_only_shortcuts() {
     };
     let mut dom = VirtualDom::new(modal_settings_test_root).with_root_context(bootstrap);
     dom.rebuild_in_place();
-    click(&dom, 10);
+    click(&dom, 11); // Keybinds
     dom.render_immediate_to_vec();
     let html = dioxus_ssr::render(&dom);
     for expected in [
@@ -569,7 +569,7 @@ fn settings_tab_switch_replaces_scroll_container() {
     };
     let mut dom = VirtualDom::new(modal_settings_test_root).with_root_context(bootstrap);
     dom.rebuild_in_place();
-    click(&dom, 10);
+    click(&dom, 11); // Keybinds
     let first = dom.render_immediate_to_vec();
     let scroll_container = first
         .edits
@@ -584,14 +584,14 @@ fn settings_tab_switch_replaces_scroll_container() {
             _ => None,
         })
         .expect("keybinds scroll container mounted");
-    click(&dom, 10);
+    click(&dom, 11); // Keybinds
     let same_tab = dom.render_immediate_to_vec();
     assert!(
         !same_tab.edits.iter().any(
             |edit| matches!(edit, Mutation::ReplaceWith { id, .. } if *id == scroll_container)
         )
     );
-    click(&dom, 9);
+    click(&dom, 10); // Appearance
     let second = dom.render_immediate_to_vec();
     assert!(
         second.edits.iter().any(

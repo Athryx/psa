@@ -162,7 +162,8 @@ impl LocalServerManager {
                 )
             })?;
 
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+        // Restoring agents from a large database can delay the first health response.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             if let Some(status) = child.try_wait()? {
                 let message = format!("local server exited during startup: {status}");

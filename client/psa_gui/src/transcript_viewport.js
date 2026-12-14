@@ -48,7 +48,8 @@ function createTranscriptViewport(root, send, environment = {}) {
     const atEnd = value => value.height - value.client_height - value.top <= 1;
     const topSpacer = () => root.querySelector('[data-transcript-spacer="top"]');
     const bottomSpacer = () => root.querySelector('[data-transcript-spacer="bottom"]');
-    const rows = () => Array.from(root.querySelectorAll('[data-transcript-row]'));
+    let layoutDirty = true, mountedRows = null;
+    const rows = () => mountedRows ??= Array.from(root.querySelectorAll('[data-transcript-row]'));
     const read = () => ({
         start: Number(root.dataset.windowStart), end: Number(root.dataset.windowEnd),
         count: Number(root.dataset.rowCount), first: root.dataset.firstRow,
@@ -64,33 +65,48 @@ function createTranscriptViewport(root, send, environment = {}) {
         jumpRevision = revision;
         jump = root.dataset.jumpRow ? { id: root.dataset.jumpRow, passes: 3 } : null;
     };
-    // The navigator is a sibling overlay, outside the observed transcript. Its
-    // current entry is the last user message at or above the reading position.
+    // Mounted rows are in vertical display order. Both the anchor and the
+    // navigator need just one boundary, even at the tail of a full window.
+    const firstAfter = (mounted, edge, y) => {
+        let low = 0, high = mounted.length;
+        while (low < high) {
+            const middle = (low + high) >> 1;
+            if (mounted[middle].getBoundingClientRect()[edge] <= y) low = middle + 1;
+            else high = middle;
+        }
+        return low;
+    };
+    // The navigator has two elements per message (tick and preview).
+    let nav = null, marked = null;
     const markCurrentMessage = mounted => {
-        const entries = root.parentElement?.querySelectorAll?.('[data-transcript-nav] [data-nav-index]');
-        if (!entries?.length) return;
-        const reading = viewportTop() + root.clientHeight * 0.4;
-        let index = -1;
-        for (const row of mounted) {
-            if (row.getBoundingClientRect().top > reading) break;
-            index = Number(row.dataset.rowIndex);
-        }
-        let current = -1;
-        for (const entry of entries) {
-            const position = Number(entry.dataset.navIndex);
-            if (position <= index && position > current) current = position;
-        }
-        for (const entry of entries) {
-            const marked = Number(entry.dataset.navIndex) === current;
-            if (marked !== (entry.dataset.current === 'true')) {
-                if (marked) entry.dataset.current = 'true';
-                else delete entry.dataset.current;
+        if (!root.parentElement) return;
+        if (!nav) {
+            nav = new Map();
+            marked = null;
+            for (const entry of root.parentElement.querySelectorAll('[data-transcript-nav] [data-nav-index]')) {
+                const index = Number(entry.dataset.navIndex);
+                if (!nav.has(index)) nav.set(index, []);
+                nav.get(index).push(entry);
+                if (entry.dataset.current === 'true') delete entry.dataset.current;
             }
         }
+        if (!nav.size) return;
+        const reading = viewportTop() + root.clientHeight * 0.4;
+        const end = firstAfter(mounted, 'top', reading);
+        const index = end ? Number(mounted[end - 1].dataset.rowIndex) : -1;
+        let current = -1;
+        for (const position of nav.keys()) {
+            if (position <= index && position > current) current = position;
+        }
+        const next = nav.get(current);
+        if (next === marked) return;
+        for (const entry of marked || []) delete entry.dataset.current;
+        for (const entry of next || []) entry.dataset.current = 'true';
+        marked = next;
     };
     const capture = mounted => {
         const top = viewportTop();
-        const row = mounted.find(row => row.getBoundingClientRect().bottom > top);
+        const row = mounted[firstAfter(mounted, 'bottom', top)];
         if (!row) return null;
         const rect = row.getBoundingClientRect();
         // A thumb jump can land wholly inside a spacer. Such a jump has no
@@ -118,6 +134,7 @@ function createTranscriptViewport(root, send, environment = {}) {
         const origin = userScrollTop ?? lastScroll.top;
         const moved = current.top !== origin;
         const layoutChanged = current.height !== lastScroll.height || current.client_height !== lastScroll.client_height;
+        if (layoutChanged) layoutDirty = true;
         const wasFollowing = following;
         // With overflow anchoring disabled, layout alone can move scrollTop only
         // by clamping to the new end. An away-from-end thumb move is still user
@@ -135,17 +152,8 @@ function createTranscriptViewport(root, send, environment = {}) {
         nearTop = current.top <= 80;
         lastScroll = current;
     };
-    const refresh = () => {
-        frame = null;
-        if (disposed) return;
-        const state = read();
-        if (!state.active) { pending = null; return; }
-        syncFollowing(state);
-        syncJump();
-        // A routed wheel can be applied before its asynchronous scroll event.
-        // Capture that position before a queued resize/recycler frame restores.
-        observeScroll();
-        const mounted = rows();
+    const updateLayout = (state, mounted) => {
+        layoutDirty = false;
         const changed = previousFirst !== state.first || previousCount !== state.count;
         if (changed || previousBusy !== state.historyBusy) pending = null;
         previousBusy = state.historyBusy;
@@ -153,11 +161,18 @@ function createTranscriptViewport(root, send, environment = {}) {
         // History prepends move ordinal positions, but never event identities.
         // Shift cached ordinals using an overlapping event before measuring the
         // new window. Only the bounded measurement cache is visited.
-        if (previousCount !== state.count) {
+        // For a normal append an overlapping row is still at its old index.
+        const aligned = previousCount === state.count || mounted.some(row =>
+            measurements.get(Number(row.dataset.rowIndex))?.id === row.dataset.transcriptRow);
+        if (!aligned) {
+            const indices = new Map();
+            for (const [index, value] of measurements) {
+                if (value.id !== null) indices.set(value.id, index);
+            }
             let shift = 0;
             for (const row of mounted) {
-                const previous = Array.from(measurements).find(([, value]) => value.id === row.dataset.transcriptRow);
-                if (previous) { shift = Number(row.dataset.rowIndex) - previous[0]; break; }
+                const previous = indices.get(row.dataset.transcriptRow);
+                if (previous !== undefined) { shift = Number(row.dataset.rowIndex) - previous; break; }
             }
             if (shift) {
                 const shifted = Array.from(measurements, ([index, value]) => [index + shift, value]);
@@ -207,15 +222,31 @@ function createTranscriptViewport(root, send, environment = {}) {
         nearTop = lastScroll.top <= 80;
         previousFirst = state.first;
         previousCount = state.count;
-        const visible = capture(mounted);
-        anchor = visible;
-        markCurrentMessage(mounted);
+        anchor = capture(mounted);
+        const activeRows = new Set(mounted);
         for (const row of observed) {
-            if (!mounted.includes(row)) { resize.unobserve(row); observed.delete(row); }
+            if (!activeRows.has(row)) { resize.unobserve(row); observed.delete(row); }
         }
         for (const row of mounted) {
             if (!observed.has(row)) { resize.observe(row); observed.add(row); }
         }
+    };
+    const refresh = () => {
+        frame = null;
+        if (disposed) return;
+        const state = read();
+        if (!state.active) { pending = null; return; }
+        syncFollowing(state);
+        syncJump();
+        // A routed wheel can be applied before its asynchronous scroll event.
+        // Capture that position before a queued resize/recycler frame restores.
+        observeScroll();
+        const mounted = rows();
+        // On scroll alone observeScroll already captured the new anchor.
+        // Avoid measuring every row, rewriting spacers or touching scrollTop.
+        if (layoutDirty || jump || (following && !atEnd(lastScroll))) updateLayout(state, mounted);
+        const visible = anchor;
+        markCurrentMessage(mounted);
 
         if (state.historyBusy) return;
         if (!mounted.length && (state.start > 0 || state.hasOlder)) {
@@ -271,7 +302,7 @@ function createTranscriptViewport(root, send, environment = {}) {
         if (delta !== 0) {
             jump = null;
             userScrollTop = root.scrollTop;
-            anchor = capture(rows());
+            if (userScrollTop !== lastScroll.top || !anchor) anchor = capture(rows());
         }
         // The hovered-wheel router dispatches this BEFORE changing scrollTop.
         // No Rust roundtrip (or eighty-pixel threshold) may swallow a small step.
@@ -305,10 +336,19 @@ function createTranscriptViewport(root, send, environment = {}) {
     };
     // Resize must preserve the previously captured row even when an earlier
     // expanded detail, wrapping font, or pane width changes its position.
-    const resize = new Resize(schedule);
-    const mutations = new Mutations(schedule);
-    mutations.observe(root, { childList: true, subtree: true, characterData: true, attributes: true,
-        attributeFilter: ['data-window-start', 'data-window-end', 'data-row-count', 'data-first-row', 'data-active', 'data-following', 'data-follow-revision', 'data-scroll-revision', 'data-has-older', 'data-history-busy', 'data-jump-revision', 'open'] });
+    const invalidateLayout = () => {
+        layoutDirty = true;
+        mountedRows = null;
+        schedule();
+    };
+    const resize = new Resize(invalidateLayout);
+    const mutations = new Mutations(records => {
+        if (!records || records.some(record => !root.contains(record.target))) nav = null;
+        invalidateLayout();
+    });
+    // Include the sibling message navigator, but ignore our own marker writes.
+    mutations.observe(root.parentElement || root, { childList: true, subtree: true, characterData: true, attributes: true,
+        attributeFilter: ['data-nav-index', 'data-row-index', 'data-row-gap', 'data-transcript-row', 'data-window-start', 'data-window-end', 'data-row-count', 'data-first-row', 'data-active', 'data-following', 'data-follow-revision', 'data-scroll-revision', 'data-has-older', 'data-history-busy', 'data-jump-revision', 'open'] });
     root.addEventListener('scroll', onScroll, { passive: true, capture: true });
     root.addEventListener('psa:transcript-user-scroll', onUserScroll);
     root.addEventListener('psa:transcript-follow', onFollow);
@@ -316,7 +356,7 @@ function createTranscriptViewport(root, send, environment = {}) {
     resize.observe(root);
     schedule();
     return {
-        refresh: schedule,
+        refresh: invalidateLayout,
         dispose() {
             if (disposed) return;
             disposed = true;

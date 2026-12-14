@@ -109,8 +109,9 @@ the same server whichever of them started it.
 
 Every launcher, including the desktop client and the TUI, starts the server on
 the `listen` address in `config.toml`; `server start` and `restart` accept
-`--listen` to override it. If that port is taken, startup fails and the error
-quotes the end of the server log.
+`--listen` to override it. The launcher allows 60 seconds for a newly started
+server to pass its health check. If the server exits earlier, the launcher
+reports the failure immediately and quotes the end of the server log.
 
 ## Finding executables
 
