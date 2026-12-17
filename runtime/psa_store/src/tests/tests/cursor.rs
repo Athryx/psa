@@ -263,8 +263,10 @@ async fn cancelling_a_task_rolls_back_its_cursor() {
 
 #[tokio::test]
 async fn read_cursors_do_not_wait_for_an_open_writer() {
+    // Opening and migrating the database is outside the timeout: it measures
+    // only whether reads wait for the writer, not setup under parallel load.
+    let (_dir, db, _session, agent) = fixture().await;
     tokio::time::timeout(Duration::from_secs(2), async {
-        let (_dir, db, _session, agent) = fixture().await;
         let mut writer = db.write().await.unwrap();
         writer
             .add_events(agent.id, &[state_change(AgentState::Running)])

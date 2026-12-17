@@ -5,7 +5,7 @@ use psa_agents::{Agent, AgentDefinition, AgentState};
 use psa_store::Session;
 use time::OffsetDateTime;
 
-pub(super) fn snapshots() -> (AgentDefinition, Agent, Session) {
+pub(crate) fn snapshots() -> (AgentDefinition, Agent, Session) {
     let now = OffsetDateTime::now_utc();
     let agent = Agent {
         interactive: false,
@@ -60,7 +60,7 @@ async fn registry_follows_bundle_installation_and_cleanup() {
             read_only: true,
             search: false,
         },
-        BundleConfig::Bash,
+        BundleConfig::Bash { functions: false },
         BundleConfig::CodeMode,
         BundleConfig::AskQuestion {
             interactive_only: true,

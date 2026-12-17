@@ -18,6 +18,8 @@ use tokio_tungstenite::{
 mod bash_bundle;
 #[path = "integration/bash_interaction.rs"]
 mod bash_interaction;
+#[path = "integration/cli_commands.rs"]
+mod cli_commands;
 #[path = "integration/discovery.rs"]
 mod discovery;
 #[path = "integration/file_operations.rs"]
@@ -91,6 +93,7 @@ impl Harness {
             }
         }
         config.metadata.home_dir = Some("/home/test user & files".into());
+        config.cli_executable = Some(env!("CARGO_BIN_EXE_psa_probe").into());
         let id = config.metadata.id;
         let metadata = config.metadata.clone();
         let (probe_stop, stopped) = oneshot::channel();

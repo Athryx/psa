@@ -290,7 +290,10 @@ impl AgentProjection {
                 };
             }
             // Not part of the model's context, so never added to history.
-            EventType::Log(_) | EventType::Command(_) | EventType::DecisionCall(_) => {}
+            EventType::Log(_)
+            | EventType::Command(_)
+            | EventType::DecisionCall(_)
+            | EventType::FunctionCall(_) => {}
             EventType::InferenceResultStart(start) => {
                 if self.open.is_some() {
                     return Err(invalid("overlapping inference result blocks"));

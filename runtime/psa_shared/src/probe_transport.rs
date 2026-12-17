@@ -310,12 +310,33 @@ fn encode_control(control: Control) -> Result<Frame, ProbeError> {
         .map_err(|e| ProbeError::Protocol(e.to_string()))
 }
 
-/// `accept_requests` is true only at the probe. The server exclusively assigns IDs.
-/// Returns the connection and incoming remote operations; retain and drain the
-/// latter on the probe. Calling close() also wakes all blocked stream writers.
+/// Which end of a probe connection this is. Both ends start operations; the
+/// server assigns odd request IDs and the probe even ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Server,
+    Probe,
+}
+
+impl Side {
+    fn first_id(self) -> u64 {
+        match self {
+            Self::Server => 1,
+            Self::Probe => 2,
+        }
+    }
+
+    /// Whether this side assigned `id`, and so started its operation.
+    fn assigned(self, id: u64) -> bool {
+        id % 2 == self.first_id() % 2
+    }
+}
+
+/// Returns the connection and the operations the peer starts; drain the latter
+/// on both sides. Calling close() also wakes all blocked stream writers.
 pub fn spawn_connection<S, E>(
     socket: S,
-    accept_requests: bool,
+    side: Side,
 ) -> (Connection, mpsc::Receiver<(Operation, Call)>)
 where
     S: Sink<Frame, Error = E> + Stream<Item = Result<Frame, E>> + Send + Unpin + 'static,
@@ -336,16 +357,19 @@ where
     let (outgoing, output) = mpsc::channel(64);
     let writer_task = tokio::spawn(write_frames(writer, output));
     let mut actor = ConnectionActor {
-        accept_requests,
+        side,
         mailbox,
         received,
         requests,
         entries: HashMap::new(),
-        sequence: 0,
+        next_id: side.first_id(),
     };
 
     tokio::spawn(async move {
-        let side = if accept_requests { "probe" } else { "server" };
+        let side = match side {
+            Side::Probe => "probe",
+            Side::Server => "server",
+        };
         match actor.run(reader, outgoing, stopping).await {
             Ok(()) => tracing::debug!(side = %side, "probe connection closed"),
             Err(error) => tracing::warn!(side = %side, %error, "probe connection failed"),
@@ -383,12 +407,12 @@ enum ConnectionInput {
 /// Owns the connection's operation table and request ID allocation. Protocol
 /// transitions stay here; socket writing runs independently of this mailbox.
 struct ConnectionActor {
-    accept_requests: bool,
+    side: Side,
     mailbox: MailboxHandle<Message>,
     received: Mailbox<Message>,
     requests: mpsc::Sender<(Operation, Call)>,
     entries: HashMap<u64, Entry>,
-    sequence: u64,
+    next_id: u64,
 }
 
 impl ConnectionActor {
@@ -456,23 +480,20 @@ impl ConnectionActor {
     fn handle_message(&mut self, message: Message) -> Result<Option<Frame>, ProbeError> {
         let control = match message {
             Message::Start { operation, reply } => {
-                if self.accept_requests || self.entries.len() >= MAX_OPERATIONS {
+                if self.entries.len() >= MAX_OPERATIONS {
                     let _ = reply.send(Err(ProbeError::Overloaded));
                     return Ok(None);
                 }
 
-                self.sequence = self
-                    .sequence
-                    .checked_add(1)
+                let id = self.next_id;
+                self.next_id = id
+                    .checked_add(2)
                     .ok_or_else(|| ProbeError::Protocol("request IDs exhausted".into()))?;
-                let (entry, call) = create_call(self.sequence, &self.mailbox);
-                self.entries.insert(self.sequence, entry);
+                let (entry, call) = create_call(id, &self.mailbox);
+                self.entries.insert(id, entry);
                 let _ = reply.send(Ok(call));
 
-                Control::Request {
-                    id: self.sequence,
-                    operation,
-                }
+                Control::Request { id, operation }
             }
             Message::Send { frame } => return Ok(Some(frame)),
             Message::Finish { id, event } => {
@@ -513,7 +534,7 @@ impl ConnectionActor {
 
         match control {
             Control::Request { id, operation } => {
-                if !self.accept_requests
+                if self.side.assigned(id)
                     || id == 0
                     || self.entries.contains_key(&id)
                     || self.entries.len() >= MAX_OPERATIONS
@@ -543,7 +564,8 @@ impl ConnectionActor {
                 credit.add_permits(1);
             }
             Control::Event { id, event } => {
-                let allowed = if self.accept_requests {
+                // The side that started an operation sends input and signals.
+                let allowed = if !self.side.assigned(id) {
                     matches!(event, Event::Signal { .. } | Event::Eof { stream: 0 })
                 } else {
                     matches!(
@@ -581,10 +603,8 @@ impl ConnectionActor {
     fn route_data(&self, bytes: Vec<u8>) -> Result<(), ProbeError> {
         let id = u64::from_be_bytes(bytes[..8].try_into().unwrap());
         let stream = bytes[8];
-        if stream > 2
-            || (self.accept_requests && stream != 0)
-            || (!self.accept_requests && stream == 0)
-        {
+        let started_here = self.side.assigned(id);
+        if stream > 2 || (!started_here && stream != 0) || (started_here && stream == 0) {
             return Err(invalid_frame(&format!(
                 "data on stream {stream} for call {id}"
             )));
@@ -689,8 +709,8 @@ mod tests {
     #[tokio::test]
     async fn streams_apply_backpressure_without_blocking_signals_and_cancel_on_drop() {
         let (left, right) = sockets();
-        let (server, _) = spawn_connection(left, false);
-        let (probe, mut requests) = spawn_connection(right, true);
+        let (server, _) = spawn_connection(left, Side::Server);
+        let (probe, mut requests) = spawn_connection(right, Side::Probe);
         let call = server
             .start(Operation::WriteFile {
                 path: "/tmp/file".into(),
@@ -725,10 +745,102 @@ mod tests {
         probe.closed().await;
     }
 
+    #[tokio::test]
+    async fn either_side_starts_operations_with_its_own_ids() {
+        let (left, right) = sockets();
+        let (server, mut server_requests) = spawn_connection(left, Side::Server);
+        let (probe, mut probe_requests) = spawn_connection(right, Side::Probe);
+        let invoke = || Operation::InvokeCommand {
+            scope: "scope".into(),
+            name: "tool".into(),
+            args: vec!["--flag".into()],
+            cwd: "/".into(),
+            stdin: true,
+        };
+
+        let from_probe = probe.start(invoke()).await.unwrap();
+        let from_server = server.start(invoke()).await.unwrap();
+        assert_eq!(from_probe.sender.id % 2, 0);
+        assert_eq!(from_server.sender.id % 2, 1);
+        let (_, mut served) = server_requests.recv().await.unwrap();
+        let (_, _executing) = probe_requests.recv().await.unwrap();
+
+        // The probe started this call, so it sends input and the server output.
+        from_probe.sender.write(0, b"input").await.unwrap();
+        from_probe.sender.close_stdin().await.unwrap();
+        assert!(
+            matches!(served.next_event().await.unwrap(), Event::Data { stream: 0, bytes } if bytes == b"input")
+        );
+        assert!(matches!(
+            served.next_event().await.unwrap(),
+            Event::Eof { stream: 0 }
+        ));
+        served.sender.write(1, b"output").await.unwrap();
+        served
+            .sender
+            .finish(Event::Complete {
+                status: Some(ExitStatus {
+                    code: Some(3),
+                    signal: None,
+                }),
+            })
+            .await
+            .unwrap();
+        let output = from_probe.into_output().await;
+        // into_output closes stdin again, which the server ignores once complete.
+        let output = output.unwrap();
+        assert_eq!(output.stdout, b"output");
+        assert_eq!(output.status.code, Some(3));
+
+        server.close();
+        probe.close();
+        server.closed().await;
+        probe.closed().await;
+    }
+
+    #[tokio::test]
+    async fn output_on_a_call_the_peer_started_is_a_protocol_error() {
+        let (socket, mut peer) = sockets();
+        let (server, _requests) = spawn_connection(socket, Side::Server);
+        // Request 2 is the probe's; the probe may not send output for it.
+        let request = encode_control(Control::Request {
+            id: 2,
+            operation: Operation::ReadFile {
+                path: "/tmp/file".into(),
+            },
+        })
+        .unwrap();
+        peer.send(request).await.unwrap();
+        let mut data = 2u64.to_be_bytes().to_vec();
+        data.push(1);
+        data.extend_from_slice(b"x");
+        peer.send(Frame::Binary(data)).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), server.closed())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn requests_with_the_receivers_own_ids_are_rejected() {
+        let (socket, mut peer) = sockets();
+        let (server, _requests) = spawn_connection(socket, Side::Server);
+        let request = encode_control(Control::Request {
+            id: 1,
+            operation: Operation::ReadFile {
+                path: "/tmp/file".into(),
+            },
+        })
+        .unwrap();
+        peer.send(request).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), server.closed())
+            .await
+            .unwrap();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn heartbeat_expiry_fails_pending_calls() {
         let (socket, _silent_peer) = sockets();
-        let (server, _) = spawn_connection(socket, false);
+        let (server, _) = spawn_connection(socket, Side::Server);
         let mut call = server
             .start(Operation::ReadFile {
                 path: "/tmp/file".into(),
@@ -746,7 +858,7 @@ mod tests {
     #[tokio::test]
     async fn malformed_frames_close_connection_and_wake_blocked_writers() {
         let (socket, mut peer) = sockets();
-        let (server, _) = spawn_connection(socket, false);
+        let (server, _) = spawn_connection(socket, Side::Server);
         let call = server
             .start(Operation::WriteFile {
                 path: "/tmp/file".into(),

@@ -116,6 +116,7 @@ impl Fixture {
                 generation,
                 task_id: task.id(),
                 controls: AgentClient::new(controls),
+                saves: actors::unbounded_channel().0,
                 queue: VecDeque::new(),
                 lifecycle: VecDeque::new(),
                 in_flight: None,

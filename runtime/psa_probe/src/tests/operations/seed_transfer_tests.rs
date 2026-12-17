@@ -5,7 +5,7 @@ use psa::api::{
     ArchiveCompression, HostPolicy, Mount,
     probes::{ProbeId, SeedTransfer, Uuid},
 };
-use psa_shared::probe_transport::{Connection, Frame, spawn_connection};
+use psa_shared::probe_transport::{Connection, Frame, Side, spawn_connection};
 use std::{
     pin::Pin,
     task::{Context as TaskContext, Poll},
@@ -66,14 +66,14 @@ fn connect() -> (
             tx: left_tx,
             rx: right_rx,
         },
-        false,
+        Side::Server,
     );
     let (probe, requests) = spawn_connection(
         Socket {
             tx: right_tx,
             rx: left_rx,
         },
-        true,
+        Side::Probe,
     );
     (server, probe, requests)
 }

@@ -1,9 +1,10 @@
 use super::{ExecutionMode, Tool, ToolOutput, ToolSystemPrompt, typed_tool_execute};
 use crate::{codemode_functions::AgentCodeModeHost, prompts};
 use llm_api::api::ToolDefinition;
+use psa::api::events::{EventType, FunctionCall};
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use psa_codemode::MontyEngine;
-use psa_store::PrivateEvent;
+use psa_store::{NewEvent, PrivateEvent};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
@@ -38,14 +39,14 @@ impl CodeMode {
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
     ) -> ToolOutput {
+        let host = AgentCodeModeHost::new(context);
         let result = self
             .engine
-            .execute(
-                &arguments.code,
-                &AgentCodeModeHost::new(context),
-                &mut cancellation,
-            )
+            .execute(&arguments.code, &host, &mut cancellation)
             .await;
+        let calls = host.take_calls();
+        record_calls(context, calls).await;
+
         let mut output = if result.error {
             ToolOutput::error(prompts::text(result.text))
         } else {
@@ -62,6 +63,20 @@ impl CodeMode {
                 .push(PrivateEvent::CodeModeOutput(saved));
         }
         output
+    }
+}
+
+/// Record the run's function calls, linked to this codemode call, ahead of its result.
+async fn record_calls(context: &mut AgentContext<'_>, calls: Vec<FunctionCall>) {
+    if calls.is_empty() {
+        return;
+    }
+    let events: Vec<_> = calls
+        .into_iter()
+        .map(|call| NewEvent::new(EventType::FunctionCall(call)))
+        .collect();
+    if let Err(error) = context.save_events(&events).await {
+        tracing::warn!(%error, "could not record codemode function calls");
     }
 }
 

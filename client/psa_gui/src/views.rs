@@ -47,9 +47,17 @@ pub fn Sidebar() -> Element {
             state.creation_target.clone(),
             state.creation_revision,
             state.creation_pending,
+            state
+                .workspace
+                .active_tab()
+                .map(|tab| tab.target.session_id),
         )
     });
     let state = ui.peek();
+    let current_session = state
+        .workspace
+        .active_tab()
+        .map(|tab| tab.target.session_id);
     match state.sidebar.expanded_mode {
         SidebarMode::Details => {
             return rsx! {aside{id:SIDEBAR_ID,class:"sidebar",style:"width:{state.sidebar.width()}px",Details{}}};
@@ -140,7 +148,7 @@ pub fn Sidebar() -> Element {
                                 oncancel:move |_| renaming.set(None),
                             }
                         } else {
-                            button{key:"{session.id.0}",class:"session",title:"{session.name}",
+                            button{key:"{session.id.0}",class:if current_session == Some(session.id) {"session current"} else {"session"},title:"{session.name}","aria-current":current_session == Some(session.id),
                                 onclick:move |_|{spawn(network::open_session(ui,session.id,false));},
                                 ondoubleclick:move |_|{spawn(network::double_click_session(ui,session.id));},
                                 oncontextmenu:move |event: MouseEvent| {
@@ -541,7 +549,7 @@ fn Details() -> Element {
                 {
                     let agent = TranscriptTarget{session_id:target.session_id,agent_id:row.agent.id};
                         rsx! {
-                            button{key:"{agent.agent_id.0}",class:"agent",style:"padding-left:{8+row.depth*14}px",disabled:row.context_only,
+                            button{key:"{agent.agent_id.0}",class:if agent == target {"agent current"} else {"agent"},"aria-current":agent == target,style:"padding-left:{8+row.depth*14}px",disabled:row.context_only,
                                 onclick:move |_|ui.write().open(agent,false),
                                 oncontextmenu:move |event: MouseEvent| {
                                     event.prevent_default();

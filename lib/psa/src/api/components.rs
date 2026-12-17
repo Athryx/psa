@@ -39,8 +39,12 @@ pub enum DecisionModelSelection {
 /// context, clearing anything earlier creation hooks wrote. Bundle ownership keeps
 /// shared state and cleanup together instead of independently constructing each
 /// component from its identity.
+///
+/// `Bash` keeps its unit form: a bare `"Bash"` reads as `Bash { functions:
+/// false }`, and that value is written back as `"Bash"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
+#[schemars(transform = accept_bare_bash)]
 pub enum BundleConfig {
     /// Initializes a new root agent's context: model, base instructions, and tool
     /// definitions, plus the selected optional context. Also follows session model
@@ -82,7 +86,14 @@ pub enum BundleConfig {
         search: bool,
     },
     /// Installs Bash, InteractBash, and CloseBash with shared process sessions.
-    Bash,
+    /// Written as a bare `"Bash"` when `functions` is false.
+    Bash {
+        /// Put the agent's bash functions, the commands other bundles install
+        /// such as `board-messages` or `decide`, on each Bash session's PATH,
+        /// with `psa-help` and a system prompt listing them. Defaults to false.
+        #[serde(default, skip_serializing_if = "is_false")]
+        functions: bool,
+    },
     /// Installs the CodeMode execution and reset tools.
     CodeMode,
     /// Installs goal tools and their goal-aware stopping policy.
@@ -185,7 +196,7 @@ impl BundleConfig {
             Self::StopWithoutTools => BundleId::StopWithoutTools,
             Self::ExtraSystemPrompt { .. } => BundleId::ExtraSystemPrompt,
             Self::FileTools { .. } => BundleId::FileTools,
-            Self::Bash => BundleId::Bash,
+            Self::Bash { .. } => BundleId::Bash,
             Self::CodeMode => BundleId::CodeMode,
             Self::Goal { .. } => BundleId::Goal,
             Self::AskQuestion { .. } => BundleId::AskQuestion,
@@ -217,6 +228,65 @@ impl BundleConfig {
             schema: llm_api::api::ToolSchema::for_type::<T>(),
             max_retries,
         }
+    }
+}
+
+/// Index of `Bash` among the variants, for writing its unit form.
+const BASH_VARIANT_INDEX: u32 = 4;
+const BASH: &str = "Bash";
+
+impl Serialize for BundleConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Bash { functions: false } => {
+                serializer.serialize_unit_variant("BundleConfig", BASH_VARIANT_INDEX, BASH)
+            }
+            config => BundleConfig::serialize(config, serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for BundleConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(BundleConfigVisitor)
+    }
+}
+
+/// Reads a bare `"Bash"` as the unit form and hands everything else to the
+/// derived deserializer, so its errors and source positions are kept.
+struct BundleConfigVisitor;
+
+impl<'de> serde::de::Visitor<'de> for BundleConfigVisitor {
+    type Value = BundleConfig;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a bundle name or a single-key bundle table")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<BundleConfig, E> {
+        if value == BASH {
+            return Ok(BundleConfig::Bash { functions: false });
+        }
+        BundleConfig::deserialize(serde::de::value::StrDeserializer::<E>::new(value))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<BundleConfig, A::Error> {
+        BundleConfig::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+    }
+
+    fn visit_enum<A: serde::de::EnumAccess<'de>>(self, data: A) -> Result<BundleConfig, A::Error> {
+        BundleConfig::deserialize(serde::de::value::EnumAccessDeserializer::new(data))
+    }
+}
+
+/// Adds the bare `"Bash"` form to the derived schema's alternatives.
+fn accept_bare_bash(schema: &mut schemars::Schema) {
+    if let Some(serde_json::Value::Array(variants)) = schema.get_mut("oneOf") {
+        variants.push(serde_json::json!({
+            "type": "string",
+            "const": BASH,
+            "description": "Bash with functions set to false.",
+        }));
     }
 }
 
@@ -398,6 +468,15 @@ pub struct InstalledCodeModeFunction {
     pub help_only: bool,
 }
 
+/// A command callable from the agent's bash sessions as installed for one agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledBashFunction {
+    /// Command name.
+    pub name: String,
+    /// One-line summary.
+    pub summary: String,
+}
+
 /// The components one bundle installed for an agent, in installation order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstalledBundle {
@@ -406,6 +485,8 @@ pub struct InstalledBundle {
     pub tools: Vec<InstalledTool>,
     pub hooks: Vec<InstalledHook>,
     pub codemode_functions: Vec<InstalledCodeModeFunction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bash_functions: Vec<InstalledBashFunction>,
 }
 
 /// Every component installed for an agent, grouped by the bundle that owns it.
@@ -486,7 +567,7 @@ mod tests {
                 },
                 BundleId::FileTools,
             ),
-            (BundleConfig::Bash, BundleId::Bash),
+            (BundleConfig::Bash { functions: false }, BundleId::Bash),
             (BundleConfig::CodeMode, BundleId::CodeMode),
             (
                 BundleConfig::Goal {
@@ -698,6 +779,52 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|variant| variant["const"] == "Bash")
+        );
+    }
+
+    #[test]
+    fn bash_config_keeps_its_unit_form_and_accepts_the_functions_flag() {
+        let plain = BundleConfig::Bash { functions: false };
+        for wire in [
+            json!("Bash"),
+            json!({"Bash": {}}),
+            json!({"Bash": {"functions": false}}),
+        ] {
+            let config: BundleConfig = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(config, plain, "{wire}");
+        }
+        assert_eq!(serde_json::to_value(&plain).unwrap(), json!("Bash"));
+
+        let wire = json!({"Bash": {"functions": true}});
+        let config: BundleConfig = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(config, BundleConfig::Bash { functions: true });
+        assert_eq!(serde_json::to_value(&config).unwrap(), wire);
+
+        for invalid in [
+            json!({"Bash": {"functions": "yes"}}),
+            json!({"Bash": {"unknown": true}}),
+            json!({"Bash": {}, "unknown": true}),
+            json!("Bash2"),
+            json!(null),
+        ] {
+            assert!(
+                serde_json::from_value::<BundleConfig>(invalid.clone()).is_err(),
+                "{invalid}"
+            );
+        }
+        // Other variants still parse through the derived forms.
+        assert_eq!(
+            serde_json::from_value::<BundleConfig>(json!("CodeMode")).unwrap(),
+            BundleConfig::CodeMode
+        );
+
+        let schema = serde_json::to_value(schemars::schema_for!(BundleConfig)).unwrap();
+        let variants = schema["oneOf"].as_array().unwrap();
+        assert!(variants.iter().any(|variant| variant["const"] == "Bash"));
+        assert!(
+            variants
+                .iter()
+                .any(|variant| variant["properties"].get("Bash").is_some())
         );
     }
 

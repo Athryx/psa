@@ -16,7 +16,7 @@ use psa::api::{
     probes::{ConnectProbe, PROTOCOL_VERSION},
 };
 pub use psa_agents::probes::{ProbeHandle, ProbeRegistry, RemoteChild};
-use psa_shared::probe_transport::{Frame, ProbeError, spawn_connection};
+use psa_shared::probe_transport::{Frame, ProbeError, Side, spawn_connection};
 use psa_store::Database;
 
 /// Probe discovery belongs to the client-authenticated API.
@@ -202,7 +202,7 @@ async fn handle_probe_connection(
     let socket = socket
         .with(|frame| ready(Ok::<_, axum::Error>(encode_socket_frame(frame))))
         .map(|result| result.map(decode_socket_message));
-    let (connection, _requests) = spawn_connection(socket, false);
+    let (connection, mut requests) = spawn_connection(socket, Side::Server);
 
     let registered = register_probe(&state.database, &metadata).await;
     let activated =
@@ -211,7 +211,25 @@ async fn handle_probe_connection(
         connection.close();
     }
 
+    // The probe starts operations only to run agent commands for its processes.
+    let mut served = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = connection.closed() => break,
+            request = requests.recv(), if activated => {
+                let Some((operation, call)) = request else { break };
+                served.spawn(psa_agents::bash_functions::serve_probe_request(
+                    state.runtime.clone(),
+                    id,
+                    operation,
+                    call,
+                ));
+            }
+            _ = served.join_next(), if !served.is_empty() => {}
+        }
+    }
     connection.closed().await;
+    served.shutdown().await;
     state.probes.remove(id, token).await;
 }
 

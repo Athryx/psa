@@ -27,6 +27,7 @@ pub enum CommandId {
     Compact,
     Goal,
     Reprompt,
+    Interrupt,
     Resume,
     Rename,
     Fork,
@@ -136,10 +137,52 @@ pub enum Arguments {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubcommandSet {
     pub options: &'static [Subcommand],
-    /// What the command does with no arguments; offered first in the menu.
+    /// What the command does with no arguments. The menu offers it first,
+    /// labelled with the command itself, so Enter runs the command as typed.
     pub bare: Option<&'static str>,
     /// Other text is accepted as this argument, such as a new goal.
-    pub text: Option<&'static str>,
+    pub text: Option<TextArgument>,
+}
+
+impl SubcommandSet {
+    /// What the command does with `arguments`: its first word picks an
+    /// option, and other text is the free text argument if there is one.
+    fn describe(&self, arguments: &str) -> String {
+        let Some(word) = arguments.split_whitespace().next() else {
+            return match self.bare {
+                Some(description) => description.to_owned(),
+                None => format!("Choose one: {}", self.option_names()),
+            };
+        };
+        if let Some(option) = self
+            .options
+            .iter()
+            .find(|option| option.name.eq_ignore_ascii_case(word))
+        {
+            return option.description.to_owned();
+        }
+        match self.text {
+            Some(text) => text.description.to_owned(),
+            None => format!(
+                "Unknown option \"{word}\"; choose one: {}",
+                self.option_names()
+            ),
+        }
+    }
+
+    fn option_names(&self) -> String {
+        let names: Vec<&str> = self.options.iter().map(|option| option.name).collect();
+        names.join(", ")
+    }
+}
+
+/// Free text a command accepts in place of its subcommands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextArgument {
+    /// How usage and the menu name it, such as `new goal`.
+    pub hint: &'static str,
+    /// What the command does with it.
+    pub description: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,7 +252,7 @@ impl CommandSpec {
                     })
                     .collect();
                 if let Some(text) = set.text {
-                    choices.insert(0, text.to_owned());
+                    choices.insert(0, text.hint.to_owned());
                 }
                 let choices = choices.join(" | ");
                 if set.bare.is_some() {
@@ -266,6 +309,13 @@ const REPROMPT_SUBCOMMANDS: &[Subcommand] = &[
         text: None,
     },
 ];
+
+// `current` is still accepted, but the bare command already offers it.
+const INTERRUPT_SUBCOMMANDS: &[Subcommand] = &[Subcommand {
+    name: "all",
+    description: "Interrupt every running agent in this session",
+    text: None,
+}];
 
 const SANDBOX_SUBCOMMANDS: &[Subcommand] = &[
     Subcommand {
@@ -391,7 +441,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         arguments: Arguments::Subcommands(SubcommandSet {
             options: GOAL_SUBCOMMANDS,
             bare: Some("Show the current goal"),
-            text: Some("new goal"),
+            text: Some(TextArgument {
+                hint: "new goal",
+                description: "Set this text as the agent's new goal",
+            }),
         }),
         scope: CommandScope::Agent,
         transcript: TranscriptRecord::Server,
@@ -404,10 +457,26 @@ pub const COMMANDS: &[CommandSpec] = &[
         arguments: Arguments::Subcommands(SubcommandSet {
             options: REPROMPT_SUBCOMMANDS,
             bare: Some("Show the current schedule"),
-            text: Some("10m~1m prompt"),
+            text: Some(TextArgument {
+                hint: "10m~1m prompt",
+                description: "Set the schedule: reprompt this idle agent with PROMPT every INTERVAL",
+            }),
         }),
         scope: CommandScope::Agent,
         transcript: TranscriptRecord::Server,
+        frontends: ALL_FRONTENDS,
+    },
+    CommandSpec {
+        id: CommandId::Interrupt,
+        name: "interrupt",
+        description: "Interrupt this agent, or every running agent in this session",
+        arguments: Arguments::Subcommands(SubcommandSet {
+            options: INTERRUPT_SUBCOMMANDS,
+            bare: Some("Interrupt this agent, as Esc does"),
+            text: None,
+        }),
+        scope: CommandScope::Agent,
+        transcript: TranscriptRecord::No,
         frontends: ALL_FRONTENDS,
     },
     CommandSpec {
@@ -613,6 +682,54 @@ impl SandboxAction {
     }
 }
 
+/// Which agents `/interrupt` stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterruptScope {
+    /// The agent the command was typed to; the default.
+    Current,
+    /// Every running agent in the session.
+    All,
+}
+
+impl InterruptScope {
+    /// Parse `/interrupt` arguments; empty means [`Self::Current`].
+    pub fn parse(arguments: &str) -> Option<Self> {
+        match arguments.trim().to_ascii_lowercase().as_str() {
+            "" | "current" => Some(Self::Current),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+}
+
+/// The notice shown after `/interrupt all` stops `count` agents.
+pub fn describe_interrupted(count: usize) -> String {
+    match count {
+        0 => "No running agents to interrupt.".into(),
+        1 => "Interrupt requested for 1 agent.".into(),
+        count => format!("Interrupt requested for {count} agents."),
+    }
+}
+
+/// `/interrupt all`: request interruption of every running agent in the
+/// session, returning how many were asked. Idle agents are skipped; an agent
+/// that finished since the listing ignores the request.
+pub async fn interrupt_session(
+    client: &psa::api::Client,
+    session: psa::api::SessionId,
+) -> Result<usize, psa::api::ClientError> {
+    let agents = client.list_agents(session).await?;
+    let mut count = 0;
+    for agent in agents {
+        if agent.state != psa::api::AgentState::Running {
+            continue;
+        }
+        client.interrupt(session, agent.id).await?;
+        count += 1;
+    }
+    Ok(count)
+}
+
 /// What `/refresh` reloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshAction {
@@ -722,6 +839,20 @@ pub fn describe_command(command: &psa::api::events::CommandRecord) -> String {
 pub enum ComposerInput {
     Text(String),
     Command { id: CommandId, arguments: String },
+}
+
+/// What sending `input` as typed does, for the composer to show while a
+/// command is typed; `None` unless the text names a command this front end
+/// runs.
+pub fn describe_command_input(input: &str, frontend: Frontend) -> Option<String> {
+    let line = input
+        .strip_prefix('/')
+        .filter(|line| !line.starts_with('/'))?;
+    let (spec, arguments) = split_command_line(line, frontend)?;
+    match spec.arguments {
+        Arguments::Subcommands(set) => Some(set.describe(arguments)),
+        _ => Some(spec.description.to_owned()),
+    }
 }
 
 /// A doubled leading slash explicitly sends literal slash text. Commands the

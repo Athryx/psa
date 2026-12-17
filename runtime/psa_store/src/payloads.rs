@@ -27,6 +27,7 @@ pub(super) fn event_kind(event: &EventType) -> &'static str {
         EventType::Log(_) => "log",
         EventType::Command(_) => "command",
         EventType::DecisionCall(_) => "decision_call",
+        EventType::FunctionCall(_) => "function_call",
         EventType::Result(_) => "result",
         // Stable on-disk tags from migration 0001; the payload tables were renamed.
         EventType::InferenceResultStart(_) => "inference_start",
@@ -381,6 +382,16 @@ pub(super) async fn insert_payload(
             .execute(&mut *conn)
             .await?;
         }
+        EventType::FunctionCall(value) => {
+            let value = serialize_json(value)?;
+            sqlx::query!(
+                "INSERT INTO event_function_call (event_pk,value) VALUES (?,?)",
+                pk,
+                value
+            )
+            .execute(&mut *conn)
+            .await?;
+        }
         EventType::Log(value) => {
             sqlx::query!(
                 "INSERT INTO event_log (event_pk,error,message) VALUES (?,?,?)",
@@ -671,6 +682,10 @@ pub(super) async fn load_payloads(
     load!(
         "SELECT p.event_pk, p.value FROM event_decision_call p JOIN events e ON e.event_pk=p.event_pk WHERE e.agent_id=? AND e.event_seq BETWEEN ? AND ?",
         |r| EventType::DecisionCall(parse_json(&r.value)?)
+    );
+    load!(
+        "SELECT p.event_pk, p.value FROM event_function_call p JOIN events e ON e.event_pk=p.event_pk WHERE e.agent_id=? AND e.event_seq BETWEEN ? AND ?",
+        |r| EventType::FunctionCall(parse_json(&r.value)?)
     );
     load!(
         "SELECT p.event_pk, p.error, p.message FROM event_log p JOIN events e ON e.event_pk=p.event_pk WHERE e.agent_id=? AND e.event_seq BETWEEN ? AND ?",

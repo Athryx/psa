@@ -1061,6 +1061,7 @@ textarea {
 }
 .agent-name { flex:1; min-width:0; overflow-wrap:anywhere }
 .agent .tab-spinner { margin-right:0 }
+.session.current,.agent.current { background:var(--raised); color:var(--accent) }
 .modal-backdrop {
   position:fixed;
   inset:0;

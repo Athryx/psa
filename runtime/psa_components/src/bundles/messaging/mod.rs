@@ -1,5 +1,6 @@
 //! Agent-to-agent messaging: the session-shared coordinator and the bundles
 //! that send messages through it.
+pub(crate) mod board;
 mod coordinator;
 mod direct_messages;
 mod message_board;

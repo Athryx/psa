@@ -74,6 +74,7 @@ async fn real_worker_shares_bash_sessions_in_both_directions() {
         server_url: format!("ws://{address}/probes/connect"),
         key: fake_probe::PROBE_KEY.into(),
         sandbox_probe_path: None,
+        cli_executable: None,
     };
     let (stop_probe, stopped_probe) = oneshot::channel();
     let probe_task = tokio::spawn(psa_probe::run(config, async {
@@ -98,7 +99,7 @@ async fn real_worker_shares_bash_sessions_in_both_directions() {
     state.update_session(session);
     let mut definition = state.definition().clone();
     definition.bundles = vec![
-        psa::api::BundleConfig::Bash,
+        psa::api::BundleConfig::Bash { functions: false },
         psa::api::BundleConfig::FileTools {
             read_only: true,
             search: false,

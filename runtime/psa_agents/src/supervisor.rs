@@ -2,7 +2,9 @@
 
 use super::{
     AgentError, AgentId, AgentState,
-    agent_manager::{AgentClient, AgentManagerState, recover_agent, run_worker},
+    agent_manager::{
+        AgentClient, AgentManagerState, recover_agent, run_worker, tool_execution::SaveRequest,
+    },
     client_queries::ClientQueries,
     lifecycle::{AgentLifecycleEvent, AgentRunOutcome},
     publication::Publication,
@@ -17,11 +19,11 @@ use actors::Mailbox;
 use psa::api::{
     AgentCommand, AgentRequest, CommandDelivery, CommandResult, MessageDelivery, RequestAccepted,
     RequestId, StreamMessage,
-    events::{AgentMessageLink, CommandRecord, EventId, EventType, Log, MessageType},
+    events::{AgentMessageLink, CommandRecord, Event, EventId, EventType, Log, MessageType},
 };
 use psa_models::ProviderRegistry;
 use psa_store::{Database, DbError, Session, SessionId};
-use psa_store::{EventRange, NewEvent};
+use psa_store::{EventBatchItem, EventRange, NewEvent};
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
@@ -366,6 +368,14 @@ pub enum SupervisorCommand {
         #[reply]
         reply: oneshot::Sender<Result<psa::api::AgentComponents, RuntimeError>>,
     },
+    /// Append public events to an agent: through its worker's save queue while
+    /// one runs, otherwise directly. A worker appends them at its next save point.
+    RecordEvents {
+        agent: AgentId,
+        events: Vec<EventBatchItem>,
+        #[reply]
+        reply: oneshot::Sender<Result<Vec<Event>, RuntimeError>>,
+    },
     /// Schedule the creation hook only for a newly committed agent.
     AgentsCreated { agents: Vec<AgentId> },
     /// Notify every agent in the session, starting idle workers as needed.
@@ -393,6 +403,8 @@ struct Worker {
     generation: u64,
     task_id: Id,
     controls: AgentClient,
+    /// The worker's queue of saves from invocations and outside callers.
+    saves: actors::UnboundedMailboxHandle<SaveRequest>,
     queue: VecDeque<QueuedItem>,
     lifecycle: VecDeque<LifecycleHook>,
     in_flight: Option<RequestId>,
@@ -782,6 +794,11 @@ impl Supervisor {
             SupervisorCommand::IsBusy { session, reply } => {
                 let _ = reply.send(self.is_busy(session));
             }
+            SupervisorCommand::RecordEvents {
+                agent,
+                events,
+                reply,
+            } => self.record_events(agent, events, reply).await,
             SupervisorCommand::ResumeInterrupted {
                 session,
                 content,
@@ -1404,6 +1421,7 @@ impl Supervisor {
                 .await?;
         let components = self.ensure_components(&state).await?;
         state.attach_components(components).await;
+        let saves = state.save_handle();
 
         let generation = self.next_generation;
         self.next_generation += 1;
@@ -1430,6 +1448,7 @@ impl Supervisor {
                 generation,
                 task_id: task.id(),
                 controls,
+                saves,
                 queue,
                 lifecycle,
                 in_flight: None,
@@ -1516,6 +1535,39 @@ impl Supervisor {
         if !self.is_busy(worker.session) {
             self.publish_session_activity(worker.session, false).await;
         }
+    }
+
+    /// A running worker owns appends, so events go through its save queue; the
+    /// reply waits off the supervisor task. A worker that exits before taking
+    /// the request drops it, and the caller retries once its exit is handled.
+    async fn record_events(
+        &mut self,
+        agent: AgentId,
+        events: Vec<EventBatchItem>,
+        reply: oneshot::Sender<Result<Vec<Event>, RuntimeError>>,
+    ) {
+        if let Some(worker) = self.workers.get(&agent) {
+            let saves = worker.saves.clone();
+            tokio::spawn(async move {
+                let saved = saves.request(|reply| SaveRequest { events, reply }).await;
+                let result = match saved {
+                    Ok(Ok(saved)) => Ok(saved.events),
+                    Ok(Err(error)) => Err(RuntimeError::Agent(error)),
+                    Err(_) => Err(RuntimeError::Unavailable),
+                };
+                let _ = reply.send(result);
+            });
+            return;
+        }
+
+        let result = async {
+            let mut state =
+                AgentManagerState::load_persisted(self.db.clone(), self.publication.clone(), agent)
+                    .await?;
+            Ok(state.persist_event_batch(events).await?)
+        }
+        .await;
+        let _ = reply.send(result);
     }
 
     async fn recover_failed_worker(

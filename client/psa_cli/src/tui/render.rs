@@ -8,7 +8,9 @@ use super::{
     theme::Palette,
     transcript_view::{DisplayOptions, build_lines},
 };
-use client_shared::CandidateKind;
+use client_shared::{
+    CandidateKind, ComposerInput, Frontend, describe_command_input, parse_composer_input,
+};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
@@ -223,7 +225,7 @@ fn draw_completions(frame: &mut Frame, app: &App, palette: &Palette, input: Rect
         return;
     }
     let Some(menu) = app.command_menu() else {
-        return;
+        return draw_command_preview(frame, app, palette, input);
     };
     let width = input.width.min(80);
     let text_width = usize::from(width.saturating_sub(2));
@@ -290,6 +292,31 @@ fn draw_completions(frame: &mut Frame, app: &App, palette: &Palette, input: Rect
         .border_style(palette.border);
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// Says what Enter does with the typed command, on the line above the input,
+/// while no menu row says so.
+fn draw_command_preview(frame: &mut Frame, app: &App, palette: &Palette, input: Rect) {
+    let text = app.composer.text();
+    let ComposerInput::Command { id, .. } = parse_composer_input(text, Frontend::Tui) else {
+        return;
+    };
+    if !app.is_command_available(id) || input.y == 0 {
+        return;
+    }
+    let Some(preview) = describe_command_input(text, Frontend::Tui) else {
+        return;
+    };
+
+    let area = Rect {
+        x: input.x,
+        y: input.y - 1,
+        width: input.width,
+        height: 1,
+    };
+    let line = truncate_line(&format!(" Enter: {preview}"), usize::from(area.width));
+    frame.render_widget(Clear, area);
+    frame.render_widget(Paragraph::new(Line::styled(line, palette.muted)), area);
 }
 
 fn draw_overlay(frame: &mut Frame, app: &App, palette: &Palette, area: Rect) {

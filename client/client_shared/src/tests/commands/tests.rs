@@ -259,3 +259,51 @@ fn resume_runs_on_agents_and_describes_how_many_resumed() {
     assert_eq!(describe_resumed(1), "Resumed 1 agent.");
     assert_eq!(describe_resumed(3), "Resumed 3 agents.");
 }
+
+#[test]
+fn interrupt_parses_scope_and_defaults_to_current() {
+    assert!(CommandId::Interrupt.is_available(CommandContext::Agent));
+    assert!(!CommandId::Interrupt.is_available(CommandContext::DraftRoot));
+    assert_eq!(CommandId::Interrupt.spec().transcript, TranscriptRecord::No);
+    assert_eq!(InterruptScope::parse(""), Some(InterruptScope::Current));
+    assert_eq!(
+        InterruptScope::parse(" Current "),
+        Some(InterruptScope::Current)
+    );
+    assert_eq!(InterruptScope::parse("all"), Some(InterruptScope::All));
+    assert_eq!(InterruptScope::parse("everything"), None);
+    assert_eq!(describe_interrupted(0), "No running agents to interrupt.");
+    assert_eq!(describe_interrupted(2), "Interrupt requested for 2 agents.");
+}
+
+#[test]
+fn typed_commands_describe_what_enter_does() {
+    let describe = |input| describe_command_input(input, Frontend::Tui);
+
+    assert_eq!(describe("/goal").as_deref(), Some("Show the current goal"));
+    assert_eq!(describe("/goal ").as_deref(), Some("Show the current goal"));
+    assert_eq!(
+        describe("/goal pause waiting on review").as_deref(),
+        Some("Pause the goal; optional reason")
+    );
+    assert_eq!(
+        describe("/goal fix the tests").as_deref(),
+        Some("Set this text as the agent's new goal")
+    );
+    assert_eq!(
+        describe("/sandbox").as_deref(),
+        Some("Choose one: start, stop")
+    );
+    assert_eq!(
+        describe("/sandbox go").as_deref(),
+        Some("Unknown option \"go\"; choose one: start, stop")
+    );
+    assert_eq!(
+        describe("/rename").as_deref(),
+        Some(find_command("rename", Frontend::Tui).unwrap().description)
+    );
+
+    assert_eq!(describe("/go"), None, "not a whole command name");
+    assert_eq!(describe("//goal"), None, "sent as text");
+    assert_eq!(describe("hello"), None);
+}

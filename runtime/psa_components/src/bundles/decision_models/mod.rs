@@ -1,11 +1,12 @@
-//! CodeMode access to decision models, limited by the agent definition.
+//! Access to decision models, limited by the agent definition.
 //!
 //! Decision models answer typed questions with probabilities in one request
-//! and are called only from CodeMode, so this bundle installs functions and no
-//! model-facing tools. The legal set is the definition's ordered selections of
+//! and are called from CodeMode or bash, so this bundle installs CodeMode and
+//! bash functions (sharing `calls`) and no model-facing tools. The legal set is the definition's ordered selections of
 //! fixed models, the session's decision model, and the catalog's pinned
 //! decision models, resolved at each call so it follows session and pin changes.
 
+pub(crate) mod calls;
 mod handle;
 
 pub(crate) use handle::DecisionHandle;
@@ -117,6 +118,10 @@ impl Bundle for DecisionModelsBundle {
     ) -> Result<(), InstallError> {
         installer.add_help_only_codemode_function(ListDecisionModels::new(self.access.clone()))?;
         installer.add_help_only_codemode_function(Decide::new(self.access.clone()))?;
+        installer.add_bash_function(crate::bash_functions::ListDecisionModels::new(
+            self.access.clone(),
+        ))?;
+        installer.add_bash_function(crate::bash_functions::Decide::new(self.access.clone()))?;
         Ok(())
     }
 

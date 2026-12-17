@@ -18,10 +18,10 @@ pub use psa_agents::codemode_functions::*;
 mod board_tests;
 #[cfg(test)]
 #[path = "../tests/codemode_functions/decision_tests.rs"]
-mod decision_tests;
+pub(crate) mod decision_tests;
 #[cfg(test)]
 #[path = "../tests/codemode_functions/registration_tests.rs"]
-mod registration_tests;
+pub(crate) mod registration_tests;
 #[cfg(test)]
 #[path = "../tests/codemode_functions/typed_tests.rs"]
 mod typed_tests;

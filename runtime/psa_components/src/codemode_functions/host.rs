@@ -1,21 +1,35 @@
 //! Exposes an agent's installed codemode functions and checkpoints to the engine.
 
 use super::CodeModeError;
-use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
+use psa::api::events::{FunctionCall, FunctionSurface};
+use psa_agents::{
+    agent_context::AgentContext, cancellation::Cancellation, function_calls::recorded_text,
+};
 use psa_codemode::{
     CodeModeHost, HostFunction,
     result_classes::{self, ResultWrapper},
 };
 use psa_store::{PrivateEvent, PrivateEventKind};
 use serde_json::Value;
+use std::{sync::Mutex, time::Instant};
 
 pub(crate) struct AgentCodeModeHost<'c, 'a> {
     context: &'c AgentContext<'a>,
+    /// Function calls made during the run, for the tool to record.
+    calls: Mutex<Vec<FunctionCall>>,
 }
 
 impl<'c, 'a> AgentCodeModeHost<'c, 'a> {
     pub(crate) fn new(context: &'c AgentContext<'a>) -> Self {
-        Self { context }
+        Self {
+            context,
+            calls: Mutex::default(),
+        }
+    }
+
+    /// The function calls made so far, in the order they finished.
+    pub(crate) fn take_calls(&self) -> Vec<FunctionCall> {
+        std::mem::take(&mut self.calls.lock().expect("calls poisoned"))
     }
 }
 
@@ -76,6 +90,32 @@ impl CodeModeHost for AgentCodeModeHost<'_, '_> {
             .context
             .child_invocation()
             .ok_or_else(|| CodeModeError::runtime("Nested invocation unavailable"))?;
-        function.execute(arguments, &mut child, cancellation).await
+
+        let started = Instant::now();
+        let result = function
+            .execute(arguments.clone(), &mut child, cancellation)
+            .await;
+        let (output, error) = match &result {
+            Ok(Value::String(text)) => (recorded_text(text), String::new()),
+            Ok(value) => (recorded_text(&value.to_string()), String::new()),
+            Err(error) => (
+                String::new(),
+                recorded_text(&format!("{}: {}", error.exception_type, error.message)),
+            ),
+        };
+        let call = FunctionCall {
+            surface: FunctionSurface::CodeMode,
+            tool_call_id: self.context.tool_call_id().map(str::to_owned),
+            bash_session: None,
+            name: name.to_owned(),
+            arguments,
+            output,
+            failed: result.is_err(),
+            error,
+            exit_code: None,
+            duration: started.elapsed(),
+        };
+        self.calls.lock().expect("calls poisoned").push(call);
+        result
     }
 }

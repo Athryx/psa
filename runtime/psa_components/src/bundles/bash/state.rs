@@ -1,5 +1,6 @@
 use super::{
-    BashError, Cancellation, CleanupError, Collect, CollectedOutput, ProbeHandle, session,
+    BashError, Cancellation, CleanupError, Collect, CollectedOutput, ProbeHandle, SessionCommands,
+    session,
 };
 use actors::{Mailbox, MailboxHandle, Reply};
 use std::{
@@ -109,6 +110,7 @@ pub(super) enum Message {
         probe: ProbeHandle,
         command: psa::api::probes::Command,
         name: Option<String>,
+        commands: Option<SessionCommands>,
         collect: Collect,
         reply: Response,
     },
@@ -230,11 +232,26 @@ impl BashHandle {
         yield_time: Duration,
         cancellation: Cancellation,
     ) -> Result<CollectedOutput, BashError> {
+        self.execute_with_commands(probe, command, session_name, None, yield_time, cancellation)
+            .await
+    }
+
+    /// Start a session that exposes `commands` to its processes while it runs.
+    pub async fn execute_with_commands(
+        &self,
+        probe: ProbeHandle,
+        command: psa::api::probes::Command,
+        session_name: Option<String>,
+        commands: Option<SessionCommands>,
+        yield_time: Duration,
+        cancellation: Cancellation,
+    ) -> Result<CollectedOutput, BashError> {
         self.sender()?
             .request(|reply| Message::Start {
                 probe,
                 command,
                 name: session_name,
+                commands,
                 collect: Collect::new(None, yield_time, cancellation, true),
                 reply,
             })
@@ -336,8 +353,9 @@ async fn run_registry(mut mailbox: Mailbox<Message>) {
         match message {
             Message::Start {
                 probe,
-                command,
+                mut command,
                 name,
+                commands,
                 collect,
                 reply,
             } => {
@@ -348,6 +366,9 @@ async fn run_registry(mut mailbox: Mailbox<Message>) {
                         continue;
                     }
                 };
+                // The scope needs the session's name, known only once reserved.
+                let scope = commands.map(|commands| commands.register(name.clone()));
+                command.cli = scope.as_ref().map(|scope| scope.cli_scope().clone());
                 generation += 1;
                 let (sender, received) = actors::channel(16);
                 let task = session::start(
@@ -355,6 +376,7 @@ async fn run_registry(mut mailbox: Mailbox<Message>) {
                     generation,
                     probe,
                     command,
+                    scope,
                     collect,
                     reply,
                     received,

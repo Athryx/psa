@@ -6,6 +6,7 @@ use crate::tools::bash::output::OutputAccumulator;
 use actors::{Mailbox, Reply, UnboundedMailboxHandle};
 use futures_util::{FutureExt, future::BoxFuture};
 use psa::api::probes::{Command, Event};
+use psa_agents::bash_functions::ScopeGuard;
 use psa_shared::probe_transport::Call;
 use std::{path::PathBuf, time::Duration};
 use tokio::time::Instant;
@@ -80,17 +81,21 @@ struct Session {
     generation: u64,
 }
 
+/// `scope` stays registered, so the session's processes can run its
+/// commands, until the session ends.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start(
     name: String,
     generation: u64,
     probe: ProbeHandle,
     command: Command,
+    scope: Option<ScopeGuard>,
     mut collect: Collect,
     reply: Response,
     mailbox: Mailbox<Message>,
     registry: UnboundedMailboxHandle<Removal>,
 ) {
+    let _scope = scope;
     let outcome = initialize(&probe, command, &mut collect).await;
     match outcome {
         Ok((log_path, call)) => {

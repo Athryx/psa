@@ -47,6 +47,9 @@ pub struct InvocationSnapshot {
     pub projection: std::sync::Arc<AgentProjection>,
     pub tools: crate::tools::Tools,
     pub codemode_functions: std::sync::Arc<[crate::codemode_functions::CodeModeEntry]>,
+    pub bash_functions: std::sync::Arc<[crate::bash_functions::BashFunctionEntry]>,
+    /// Tool call this invocation runs, shared with its nested invocations.
+    pub tool_call_id: Option<String>,
     pub database: Database,
     pub saves: actors::UnboundedMailboxHandle<super::agent_manager::tool_execution::SaveRequest>,
 }
@@ -134,6 +137,23 @@ impl<'a> AgentContext<'a> {
         match &self.state {
             ContextState::Borrowed(state) => state.codemode_functions(),
             ContextState::Invocation(snapshot) => &snapshot.codemode_functions,
+        }
+    }
+
+    /// Commands the agent's bash sessions expose, shared so sessions can keep
+    /// offering them after this invocation ends.
+    pub fn bash_functions(&self) -> &std::sync::Arc<[crate::bash_functions::BashFunctionEntry]> {
+        match &self.state {
+            ContextState::Borrowed(state) => state.bash_functions(),
+            ContextState::Invocation(snapshot) => &snapshot.bash_functions,
+        }
+    }
+
+    /// The tool call this invocation runs; `None` in hooks.
+    pub fn tool_call_id(&self) -> Option<&str> {
+        match &self.state {
+            ContextState::Borrowed(_) => None,
+            ContextState::Invocation(snapshot) => snapshot.tool_call_id.as_deref(),
         }
     }
 

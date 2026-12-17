@@ -167,7 +167,7 @@ fn build_subcommand_menu(
     let mut candidates = Vec::new();
     if let Some(description) = set.bare.filter(|_| typed.is_empty()) {
         candidates.push(Candidate {
-            label: "show".into(),
+            label: format!("/{}", spec.name),
             detail: description.into(),
             kind: CandidateKind::Choice,
             completion: None,
@@ -201,7 +201,7 @@ fn build_subcommand_menu(
         title: subcommand_title(spec.id),
         note: set
             .text
-            .map(|text| format!("Or type the {text} after /{}", spec.name)),
+            .map(|text| format!("Or type the {} after /{}", text.hint, spec.name)),
         candidates,
         empty_hint: "No matching options.",
     })

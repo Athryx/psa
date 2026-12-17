@@ -179,7 +179,7 @@ async fn creation_hooks_keep_bundle_list_order() {
 async fn bash_tools_are_installed_together_and_require_their_bundle() {
     let (agent, session) = snapshots();
     let mut definition = definition();
-    definition.bundles = vec![BundleConfig::Bash];
+    definition.bundles = vec![BundleConfig::Bash { functions: false }];
     let mut components = crate::bundles::BuiltinComponents::default()
         .install_bundles(&definition, &agent, &session, None)
         .await
@@ -326,7 +326,10 @@ async fn duplicate_bundle_ids_are_rejected_even_with_different_payloads() {
         .err()
         .unwrap();
     assert!(error.message.contains("duplicate bundle ID"));
-    definition.bundles = vec![BundleConfig::Bash, BundleConfig::Bash];
+    definition.bundles = vec![
+        BundleConfig::Bash { functions: false },
+        BundleConfig::Bash { functions: false },
+    ];
     assert!(
         crate::bundles::BuiltinComponents::default()
             .install_bundles(&definition, &agent, &session, None)

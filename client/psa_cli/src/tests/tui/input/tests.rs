@@ -162,7 +162,7 @@ async fn goal_subcommands_complete_and_free_text_is_sent() {
     type_text(&mut app, "/go");
     app.handle_terminal_event(key(KeyCode::Enter));
     assert_eq!(app.composer.text(), "/goal ", "Enter opens the subcommands");
-    assert_eq!(menu_labels(&app), ["show", "pause", "resume", "clear"]);
+    assert_eq!(menu_labels(&app), ["/goal", "pause", "resume", "clear"]);
 
     app.handle_terminal_event(key(KeyCode::Down));
     app.handle_terminal_event(key(KeyCode::Tab));

@@ -35,6 +35,7 @@ pub struct RuntimeHandle {
     /// Shared by clones so a reloaded server config reaches every handle.
     default_model_config: std::sync::Arc<std::sync::RwLock<llm_api::providers::ModelConfig>>,
     components: std::sync::Arc<dyn crate::factory::ComponentFactory>,
+    bash_scopes: crate::bash_functions::BashScopes,
 }
 
 impl RuntimeHandle {
@@ -60,6 +61,7 @@ impl RuntimeHandle {
                 psa_config::server::default_model_config(),
             )),
             components,
+            bash_scopes: Default::default(),
         }
     }
 
@@ -101,6 +103,43 @@ impl RuntimeHandle {
 
     pub fn model_catalog(&self) -> Option<&psa_models::ModelCatalog> {
         self.catalog.as_ref()
+    }
+
+    /// Probe connections, when the runtime was given them.
+    pub fn probes(&self) -> Option<&crate::probes::ProbeRegistry> {
+        self.probes.as_ref()
+    }
+
+    /// Bash sessions exposing commands, by the scope ID their probe reports.
+    pub fn bash_scopes(&self) -> &crate::bash_functions::BashScopes {
+        &self.bash_scopes
+    }
+
+    /// Append events to an agent's transcript whether or not it is running.
+    /// Private events attach to the public event before them in the batch. A
+    /// running agent appends them at its worker's next save point.
+    pub async fn record_agent_events(
+        &self,
+        agent: AgentId,
+        events: Vec<psa_store::EventBatchItem>,
+    ) -> Result<Vec<api::events::Event>, RuntimeError> {
+        // A worker exiting as the request arrives drops it; by the next attempt
+        // the supervisor has usually handled the exit and appends directly.
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let result = self
+                .commands
+                .record_events(agent, events.clone())
+                .await
+                .map_err(|_| RuntimeError::Unavailable)?;
+            match result {
+                Err(RuntimeError::Unavailable) if attempts < 5 => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20 * attempts)).await;
+                }
+                result => return result,
+            }
+        }
     }
 
     /// A session decision model must be a decision model in the catalog; chat
@@ -162,6 +201,18 @@ impl RuntimeHandle {
         let definition = cursor.get_agent_definition(id).await?;
         cursor.close().await?;
         Ok(definition)
+    }
+
+    /// The agent's latest private event of this kind, through its fork lineage.
+    pub async fn load_latest_private_event(
+        &self,
+        agent: AgentId,
+        kind: psa_store::PrivateEventKind,
+    ) -> Result<Option<psa_store::PrivateEvent>, RuntimeError> {
+        let mut cursor = self.database.read().await?;
+        let event = cursor.load_latest_private_event(agent, None, kind).await?;
+        cursor.close().await?;
+        Ok(event)
     }
 
     pub async fn create_session(

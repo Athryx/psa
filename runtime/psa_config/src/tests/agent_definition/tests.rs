@@ -132,6 +132,30 @@ fn bundle_flag_payloads_parse_from_toml_and_default_to_interactive_only() {
 }
 
 #[test]
+fn bash_bundle_parses_bare_and_with_its_functions_flag() {
+    for (bundles, functions) in [
+        ("['Bash']", false),
+        ("[{ Bash = {} }]", false),
+        ("[{ Bash = { functions = true } }]", true),
+    ] {
+        let config = toml::from_str::<AgentDefinitionConfig>(&format!(
+            "name = 'example'\nbundles = {bundles}"
+        ))
+        .unwrap();
+        assert_eq!(
+            config.bundles,
+            Some(vec![BundleConfig::Bash { functions }]),
+            "{bundles}"
+        );
+    }
+    let error = toml::from_str::<AgentDefinitionConfig>(
+        "name = 'example'\nbundles = [{ Bash = { function = true } }]",
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("function"), "{error}");
+}
+
+#[test]
 fn file_tools_payloads_parse_read_only_and_unit_bundle_selection() {
     let config = lower_config(
         "name = 'example'\nbundles = [{ FileTools = {} }, 'Bash']",
@@ -144,7 +168,7 @@ fn file_tools_payloads_parse_read_only_and_unit_bundle_selection() {
                 read_only: false,
                 search: false
             },
-            BundleConfig::Bash
+            BundleConfig::Bash { functions: false }
         ]
     );
     let config = lower_config(

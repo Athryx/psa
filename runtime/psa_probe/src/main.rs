@@ -10,8 +10,16 @@ struct Cli {
 enum Command {
     Start(psa_probe::config::StartOptions),
 }
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Run as an agent command when invoked through a command link.
+    if let Some(code) = psa_probe::cli::shim::run_if_invoked() {
+        std::process::exit(code);
+    }
+    start()
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn start() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

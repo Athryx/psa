@@ -13,6 +13,7 @@ pub use psa::api::BundleConfig;
 
 use crate::{
     Agent,
+    bash_functions::{BashFunction, BashFunctionEntry},
     codemode_functions::{CodeModeEntry, CodeModeFunction, CodeModeListing},
     hooks::{CommandHook, DynHook, Hook, Hooks},
     tools::{DynTool, Tool, ToolId, Tools},
@@ -92,6 +93,7 @@ pub enum HookStage {
 struct InstallMark {
     tools: usize,
     codemode_functions: usize,
+    bash_functions: usize,
     /// Agent create, session update, before request, after request, command.
     hooks: [usize; 5],
 }
@@ -101,6 +103,9 @@ struct InstallMark {
 pub struct Installer {
     tools: Vec<Box<dyn DynTool>>,
     codemode_functions: Vec<CodeModeEntry>,
+    bash_functions: Vec<BashFunctionEntry>,
+    /// Set by the bundle that runs bash sessions when it exposes commands.
+    exposes_bash_functions: bool,
     hooks: Hooks,
 }
 
@@ -178,11 +183,40 @@ impl Installer {
         Ok(())
     }
 
+    /// Make the registered bash functions callable from the agent's bash
+    /// sessions. Without this, installation drops them, so bundles can offer
+    /// commands without knowing whether bash exposes them.
+    pub fn expose_bash_functions(&mut self) {
+        self.exposes_bash_functions = true;
+    }
+
+    /// Register a command for the agent's bash sessions. It is kept only if
+    /// some bundle calls [`Self::expose_bash_functions`].
+    pub fn add_bash_function(&mut self, function: impl BashFunction) -> Result<(), InstallError> {
+        let name = function.definition().name;
+        if !api::probes::CliScope::is_valid_command(&name) {
+            return Err(InstallError::new(format!(
+                "invalid bash function name: {name:?}"
+            )));
+        }
+        if self.bash_functions.iter().any(|entry| entry.name() == name) {
+            return Err(InstallError::new(format!(
+                "duplicate bash function name: {name}"
+            )));
+        }
+
+        self.bash_functions.push(BashFunctionEntry {
+            function: Box::new(function),
+        });
+        Ok(())
+    }
+
     /// Where the next bundle's registrations will begin.
     fn mark(&self) -> InstallMark {
         InstallMark {
             tools: self.tools.len(),
             codemode_functions: self.codemode_functions.len(),
+            bash_functions: self.bash_functions.len(),
             hooks: [
                 self.hooks.agent_create.len(),
                 self.hooks.session_update.len(),
@@ -244,11 +278,23 @@ impl Installer {
             })
             .collect();
 
+        let bash_functions = self.bash_functions[mark.bash_functions..]
+            .iter()
+            .map(|entry| {
+                let definition = entry.function.definition();
+                api::InstalledBashFunction {
+                    name: definition.name,
+                    summary: definition.summary,
+                }
+            })
+            .collect();
+
         api::InstalledBundle {
             config: config.clone(),
             tools,
             hooks,
             codemode_functions,
+            bash_functions,
         }
     }
 
@@ -258,6 +304,10 @@ impl Installer {
 
     pub fn codemode_functions(&self) -> &[CodeModeEntry] {
         &self.codemode_functions
+    }
+
+    pub fn bash_functions(&self) -> &[BashFunctionEntry] {
+        &self.bash_functions
     }
 
     pub fn hooks(&self) -> &Hooks {
@@ -294,6 +344,7 @@ impl Installer {
 pub struct InstalledComponents {
     pub tools: Tools,
     pub codemode_functions: Arc<[CodeModeEntry]>,
+    pub bash_functions: Arc<[BashFunctionEntry]>,
     pub hooks: Hooks,
     bundles: Vec<Box<dyn DynBundle>>,
     /// What each bundle installed, for clients inspecting the agent.
@@ -332,6 +383,12 @@ impl InstalledComponents {
         };
         let result = install_all();
 
+        if !installer.exposes_bash_functions {
+            installer.bash_functions.clear();
+            for bundle in &mut summary {
+                bundle.bash_functions.clear();
+            }
+        }
         Self::finish_install(installer, bundles, summary, result).await
     }
 
@@ -351,6 +408,7 @@ impl InstalledComponents {
         let mut installed = Self {
             tools: installer.tools.into(),
             codemode_functions: installer.codemode_functions.into(),
+            bash_functions: installer.bash_functions.into(),
             hooks: installer.hooks,
             bundles,
             summary,
@@ -371,6 +429,7 @@ impl InstalledComponents {
     pub async fn cleanup(&mut self) -> Result<(), CleanupErrors> {
         self.tools = Arc::default();
         self.codemode_functions = Arc::default();
+        self.bash_functions = Arc::default();
         self.hooks = Hooks::default();
         let mut errors = Vec::new();
         let mut bundles = std::mem::take(&mut self.bundles);

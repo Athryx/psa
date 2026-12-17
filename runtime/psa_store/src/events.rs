@@ -268,9 +268,14 @@ impl WriteCursor {
                     let attached = private_events
                         .last_mut()
                         .expect("public event has an attachment list");
-                    if !matches!(event.kind, EventType::ToolResult(_)) {
+                    // State such as a read cursor is saved with the call
+                    // that read it: a tool result, or a bash function call.
+                    if !matches!(
+                        event.kind,
+                        EventType::ToolResult(_) | EventType::FunctionCall(_)
+                    ) {
                         return Err(DbError::InvalidInput(
-                            "private events require a tool result".into(),
+                            "private events require a tool result or function call".into(),
                         ));
                     }
                     let bounded = match private_event {

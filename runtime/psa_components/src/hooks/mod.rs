@@ -1,5 +1,6 @@
 //! Concrete hooks. The hook interface is re-exported from `psa_agents`.
 
+pub mod bash_functions;
 pub mod codemode_functions;
 pub mod compaction;
 pub mod cwd;
@@ -21,6 +22,7 @@ pub mod tool_definitions;
 #[path = "../tests/hooks/tests.rs"]
 mod tests;
 
+pub use bash_functions::BashFunctionsHook;
 pub use codemode_functions::CodeModeFunctionsHook;
 pub use cwd::CwdHook;
 pub use default_startup::DefaultStartupHook;

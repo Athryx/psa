@@ -5,7 +5,6 @@ use std::time::Duration;
 use llm_api::api::ToolSchema;
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Value, json};
 
 use super::{
     CodeModeError, CodeModeFunction, CodeModeFunctionDefinition, CodeModeFunctionResult,
@@ -33,33 +32,12 @@ impl ListDecisionModels {
         context: &mut AgentContext<'_>,
         _cancellation: Cancellation,
     ) -> CodeModeFunctionResult {
-        let legal = self
+        let entries = self
             .access
-            .legal_models(context.session())
+            .list_models(context.session())
             .await
             .map_err(CodeModeError::runtime)?;
-        let mut entries = Vec::new();
-        for model in legal {
-            // Models without credentials or outside the catalog's decision
-            // models cannot be called, so they are not offered.
-            if !self.access.handle.is_available(&model) {
-                continue;
-            }
-            let Ok(info) = self.access.handle.describe(&model).await else {
-                continue;
-            };
-            entries.push(match info {
-                Some(info) => json!({
-                    "model": model.slug(),
-                    "name": info.name,
-                    "context_window": info.context_window,
-                    "input_modalities": info.input_modalities,
-                    "input_cost_per_million_tokens": info.cost.rates.input,
-                }),
-                None => json!({"model": model.slug()}),
-            });
-        }
-        Ok(Value::Array(entries))
+        Ok(serde_json::to_value(entries).unwrap_or_default())
     }
 }
 

@@ -91,11 +91,12 @@ fn names_respect_scope_and_server_availability() {
 }
 
 #[test]
-fn goal_offers_show_and_its_subcommands_then_gets_out_of_the_way() {
+fn goal_offers_itself_and_its_subcommands_then_gets_out_of_the_way() {
     let models = catalog();
     let cx = context(&models, None);
     let menu = build_command_menu("/goal ", &cx).unwrap();
-    assert_eq!(labels(&menu), ["show", "pause", "resume", "clear"]);
+    assert_eq!(labels(&menu), ["/goal", "pause", "resume", "clear"]);
+    assert_eq!(menu.candidates[0].detail, "Show the current goal");
     assert_eq!(
         menu.candidates[0].action,
         MenuAction::Run {

@@ -207,6 +207,16 @@ impl Network {
         });
     }
 
+    /// `/interrupt all`: interrupt every running agent in the session.
+    pub fn interrupt_session(&self, session_id: SessionId) {
+        self.spawn("Interrupt failed", move |client, events| async move {
+            let count = client_shared::interrupt_session(&client, session_id).await?;
+            let notice = client_shared::describe_interrupted(count);
+            let _ = events.send(AppEvent::Notice(notice));
+            Ok(())
+        });
+    }
+
     /// `/resume`: restart every interrupted agent in the session.
     pub fn resume_session(&self, session_id: SessionId) {
         self.spawn("Resume failed", move |client, events| async move {

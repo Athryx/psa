@@ -29,12 +29,12 @@ fn decider(name: &str) -> Model {
 }
 
 /// Serves the same response to every request and records each request body.
-struct FakeEndpoint {
+pub(crate) struct FakeEndpoint {
     url: String,
-    requests: Arc<Mutex<Vec<serde_json::Value>>>,
+    pub(crate) requests: Arc<Mutex<Vec<serde_json::Value>>>,
 }
 
-async fn fake_endpoint(status: &'static str, body: serde_json::Value) -> FakeEndpoint {
+pub(crate) async fn fake_endpoint(status: &'static str, body: serde_json::Value) -> FakeEndpoint {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/decisions", listener.local_addr().unwrap());
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -80,11 +80,11 @@ async fn fake_endpoint(status: &'static str, body: serde_json::Value) -> FakeEnd
     FakeEndpoint { url, requests }
 }
 
-fn fixed(slug: &str) -> DecisionModelSelection {
+pub(crate) fn fixed(slug: &str) -> DecisionModelSelection {
     DecisionModelSelection::Fixed(slug.parse().unwrap())
 }
 
-fn access(
+pub(crate) fn access(
     endpoint: Option<&FakeEndpoint>,
     models: &[DecisionModelSelection],
     first_model_default: bool,
@@ -183,7 +183,7 @@ async fn run(
     function.execute(arguments, context, cancellation).await
 }
 
-fn response_body(cost: f64) -> serde_json::Value {
+pub(crate) fn response_body(cost: f64) -> serde_json::Value {
     json!({
         "id": "gen-dec-1",
         "model": "vendor/decider",

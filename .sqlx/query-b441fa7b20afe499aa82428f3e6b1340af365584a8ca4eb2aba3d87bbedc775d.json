@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO event_function_call (event_pk,value) VALUES (?,?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "b441fa7b20afe499aa82428f3e6b1340af365584a8ca4eb2aba3d87bbedc775d"
+}

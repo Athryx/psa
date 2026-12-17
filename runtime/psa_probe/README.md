@@ -152,6 +152,26 @@ A UUID identifies this data directory, rather than immutable hardware. Copying a
 probe config to another machine copies its identity; duplicate active UUIDs are
 rejected. Regenerate the UUID when deliberately creating another installation.
 
+### Command shims
+
+A spawn whose `Command.cli` carries a `CliScope` (the Bash bundle sets one,
+with `functions = true`, when an agent has bash functions) gets its own directory,
+`<data-dir>/cli/<uuid>/bin`. It holds one symlink per command, pointing at the
+probe executable, and is put first on PATH. The environment also gets
+`PSA_CLI_BIN` (that directory) and `PSA_CLI_SOCKET`
+(`<data-dir>/run/cli.sock`, in a 0700 directory). The directory is removed
+when the spawned process exits.
+
+When the probe (or server) executable runs as such a link, it acts as a shim:
+it sends its arguments and working directory over the socket. It sends stdin
+only when the caller's stdin is not a terminal and is not the bash session's
+own input. The shim then relays stdout, stderr, and the exit code. The probe
+gets the caller's pid from `SO_PEERCRED` and walks `/proc` parents up to a
+registered spawn, falling back to the process group or session. It forwards
+the call to the server as an `InvokeCommand` operation. Callers outside any
+scope, and commands the agent does not have, exit with status 127 and
+`<name>: command is not available to this agent`.
+
 ## Sandbox images
 
 A probe with `supports_sandboxes = true` creates Docker sandboxes that run a
@@ -209,6 +229,11 @@ Retain a `psa_server::probes::ProbeRegistry` and pass it to
 `serve_with_probe_registry`. Obtain a connection-specific handle with
 `registry.handle(probe_id).await`. The handle exposes `read_file`, `write_file`,
 `list_dir`, `create_dir`, `upload_dir`, `sync_dir`, `download_dir`, and `spawn`.
+
+The connection is two-way: the server starts operations with odd request ids
+and the probe with even ids (protocol version 4). The probe starts only
+`InvokeCommand`; `psa_server` passes those to
+`psa_agents::bash_functions::serve_probe_request`.
 
 File and archive methods return a `Call`. Its `sender.write(0, bytes)` sends input,
 `sender.close_stdin()` ends input, and `next_event()` yields binary output chunks,

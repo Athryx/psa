@@ -59,7 +59,7 @@ impl BuiltinComponents {
             BundleConfig::FileTools { read_only, search } => {
                 Box::new(FileToolsBundle::new(*read_only, *search))
             }
-            BundleConfig::Bash => Box::new(BashBundle::new()),
+            BundleConfig::Bash { functions } => Box::new(BashBundle::with_functions(*functions)),
             BundleConfig::CodeMode => Box::new(CodeModeBundle::new()),
             BundleConfig::Goal { interactive_only } => Box::new(GoalBundle::new(*interactive_only)),
             BundleConfig::AskQuestion { interactive_only } => {

@@ -2,14 +2,15 @@
 
 use super::{
     CodeModeError, CodeModeFunction, CodeModeFunctionDefinition, CodeModeFunctionResult,
-    board_messages::board_post_value, typed_codemode_execute,
+    board_messages::{entries_value, value_error},
+    typed_codemode_execute,
 };
+use crate::bundles::messaging::board;
 use llm_api::api::ToolSchema;
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
-use psa_store::{MAX_BOARD_PAGE, PrivateEvent, PrivateEventKind};
+use psa_store::{PrivateEvent, PrivateEventKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::Value;
 use std::time::Duration;
 
 pub struct NewBoardMessages;
@@ -23,7 +24,7 @@ pub(super) struct NewBoardMessagesArgs {
 }
 
 fn default_limit() -> u32 {
-    200
+    board::DEFAULT_PAGE
 }
 
 impl NewBoardMessages {
@@ -33,19 +34,17 @@ impl NewBoardMessages {
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
     ) -> CodeModeFunctionResult {
-        if arguments.limit == 0 || arguments.limit > MAX_BOARD_PAGE {
-            return Err(CodeModeError {
-                exception_type: "ValueError".into(),
-                message: format!("limit must be between 1 and {MAX_BOARD_PAGE}"),
-            });
-        }
+        board::validate_page_limit(arguments.limit).map_err(value_error)?;
         let read = async {
             let cursor = read_cursor(context).await?;
-            context
-                .runtime()
-                .load_board_posts(context.session().id, cursor, arguments.limit)
-                .await
-                .map_err(|error| format!("Could not read the board: {error}"))
+            board::read_new_posts(
+                context.runtime(),
+                context.session().id,
+                context.agent(),
+                cursor,
+                arguments.limit,
+            )
+            .await
         };
         let posts = tokio::select! {
             biased;
@@ -56,18 +55,12 @@ impl NewBoardMessages {
 
         // The cursor is saved with this codemode call's result, so it only
         // moves once the agent has been given what it read.
-        if let Some(last) = posts.last() {
+        if let Some(cursor) = posts.cursor {
             context
-                .stage_private_event(PrivateEvent::BoardCursor(last.id))
+                .stage_private_event(PrivateEvent::BoardCursor(cursor))
                 .map_err(CodeModeError::runtime)?;
         }
-        let agent = context.agent();
-        posts
-            .iter()
-            .filter(|post| post.sender != agent.id)
-            .map(|post| board_post_value(post, agent))
-            .collect::<Result<Vec<_>, _>>()
-            .map(Value::Array)
+        Ok(entries_value(&posts.entries))
     }
 }
 

@@ -5,28 +5,22 @@
 //! call is recorded as a public `DecisionCall` event.
 
 use psa_store::NewEvent;
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, time::Duration};
 
-use llm_api::{
-    api::{
-        HistoryItemKind, ToolSchema,
-        decisions::{DecisionQuestion, DecisionRequest, DecisionResponse},
-    },
-    providers::Model,
-};
+use llm_api::api::{HistoryItemKind, ToolSchema, decisions::DecisionQuestion};
 use psa::api::{DecisionCall, events::EventType};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{
     CodeModeError, CodeModeFunction, CodeModeFunctionDefinition, CodeModeFunctionResult,
     typed_codemode_execute,
 };
-use crate::bundles::decision_models::DecisionAccess;
+use crate::bundles::decision_models::{
+    DecisionAccess,
+    calls::{DecideError, Decision},
+};
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 
 pub struct Decide {
@@ -58,89 +52,29 @@ impl Decide {
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
     ) -> CodeModeFunctionResult {
-        let model = self
-            .select_model(arguments.model.as_deref(), context)
-            .await?;
-        self.access
-            .handle
-            .describe(&model)
-            .await
-            .map_err(|message| value_error(&message))?;
-        let request = DecisionRequest {
-            model,
-            state: arguments.state,
-            questions: arguments.questions,
-        };
-        request
-            .validate()
-            .map_err(|error| value_error(&error.to_string()))?;
-
-        let started = Instant::now();
-        let result = self
+        let decision = self
             .access
-            .handle
-            .call(request.clone(), &mut cancellation)
-            .await;
-        let duration = started.elapsed();
+            .decide(
+                context.session(),
+                arguments.model.as_deref(),
+                arguments.state,
+                arguments.questions,
+                &mut cancellation,
+            )
+            .await
+            .map_err(|error| match error {
+                DecideError::Invalid(message) => value_error(&message),
+                DecideError::Failed(message) | DecideError::Cancelled(message) => {
+                    CodeModeError::runtime(message)
+                }
+            })?;
 
-        let response = match result {
-            Ok(response) => Ok(response),
-            Err(failure) if failure.cancelled => {
-                return Err(CodeModeError::runtime(failure.message));
-            }
-            Err(failure) => Err(failure.message),
-        };
-        let value = match &response {
-            Ok(response) => Ok(answers_value(&request, response)),
-            Err(message) => Err(CodeModeError::runtime(message.clone())),
-        };
-        let call = DecisionCall {
-            tool_call_id: current_codemode_call_id(context),
-            request,
-            response,
-            duration,
-        };
-        record_call(context, call).await;
-
+        let value = decision
+            .answers()
+            .map(|answers| serde_json::to_value(answers).unwrap_or_default())
+            .map_err(CodeModeError::runtime);
+        record_call(context, decision).await;
         value
-    }
-
-    /// An explicit name must be legal; otherwise the policy's default is used.
-    async fn select_model(
-        &self,
-        requested: Option<&str>,
-        context: &AgentContext<'_>,
-    ) -> Result<Model, CodeModeError> {
-        let legal = self
-            .access
-            .legal_models(context.session())
-            .await
-            .map_err(CodeModeError::runtime)?;
-        let listing = || legal.iter().map(Model::slug).collect::<Vec<_>>().join(", ");
-
-        let Some(requested) = requested else {
-            if let Some(model) = self.access.policy.default_model(&legal) {
-                return Ok(model);
-            }
-            if legal.is_empty() {
-                return Err(value_error(
-                    "No decision models are available to this agent",
-                ));
-            }
-            return Err(value_error(&format!(
-                "model is required; choose one of: {}",
-                listing()
-            )));
-        };
-        let model =
-            Model::parse_slug(requested).map_err(|error| value_error(&error.to_string()))?;
-        if legal.contains(&model) {
-            return Ok(model);
-        }
-        Err(value_error(&format!(
-            "{requested} is not an allowed decision model; choose one of: {}",
-            listing()
-        )))
     }
 }
 
@@ -151,30 +85,8 @@ fn value_error(message: &str) -> CodeModeError {
     }
 }
 
-/// Unanswered questions are `None` to the script: a refusal or a missing
-/// answer is not a negative verdict and must not be read as one.
-fn answers_value(request: &DecisionRequest, response: &DecisionResponse) -> Value {
-    let answers: serde_json::Map<String, Value> = request
-        .questions
-        .keys()
-        .map(|key| {
-            let value = match response.answers.get(key) {
-                Some(answer) if answer.is_answered() => {
-                    serde_json::to_value(answer).unwrap_or(Value::Null)
-                }
-                _ => Value::Null,
-            };
-            (key.clone(), value)
-        })
-        .collect();
-    json!({
-        "model": request.model.slug(),
-        "cost": response.usage.cost,
-        "answers": answers,
-    })
-}
-
-async fn record_call(context: &mut AgentContext<'_>, call: DecisionCall) {
+async fn record_call(context: &mut AgentContext<'_>, decision: Decision) {
+    let call: DecisionCall = decision.into_record(current_codemode_call_id(context));
     let saved = context
         .save_events(&[NewEvent::new(EventType::DecisionCall(call))])
         .await;

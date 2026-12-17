@@ -1,7 +1,9 @@
 //! The session message board: posts every agent with this bundle can read,
-//! delivered as messages to the agents they mention.
+//! delivered as messages to the agents they mention. The same operations are
+//! offered as a tool, CodeMode functions, and bash functions (see `board`).
 use super::SessionMessaging;
 use crate::{
+    bash_functions,
     bundles::{Bundle, CleanupError, InstallError, Installer, session::SessionBundleHandle},
     codemode_functions::{
         ToolFunction, board_messages::BoardMessages, new_board_messages::NewBoardMessages,
@@ -40,6 +42,11 @@ impl Bundle for MessageBoardBundle {
         )))?;
         installer.add_codemode_function(BoardMessages)?;
         installer.add_codemode_function(NewBoardMessages)?;
+        installer.add_bash_function(bash_functions::BoardMessages)?;
+        installer.add_bash_function(bash_functions::NewBoardMessages)?;
+        installer.add_bash_function(bash_functions::PostMessage::with_handle(
+            self.handle.clone(),
+        ))?;
         Ok(())
     }
 

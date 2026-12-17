@@ -43,6 +43,9 @@ pub struct ResolvedConfig {
     pub key: String,
     /// Static probe executable mounted into sandboxes, when sandboxes are supported.
     pub sandbox_probe_path: Option<PathBuf>,
+    /// Executable linked as each agent command; it must call
+    /// [`crate::cli::shim::run_if_invoked`] first. Defaults to this executable.
+    pub cli_executable: Option<PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -157,6 +160,7 @@ impl StartOptions {
             server_url: url,
             key,
             sandbox_probe_path,
+            cli_executable: None,
         })
     }
 }

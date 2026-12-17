@@ -9,6 +9,7 @@ use super::{
     supervisor::{BoundaryReply, CommandWork, LifecycleHook, SupervisorClient},
 };
 use crate::{
+    bash_functions::BashFunctionEntry,
     bundles::InstalledComponents,
     cancellation::wait_for_interrupt,
     codemode_functions::CodeModeEntry,
@@ -60,6 +61,7 @@ pub struct AgentManagerState {
     definition: psa::api::AgentDefinition,
     tools: Tools,
     codemode_functions: Arc<[CodeModeEntry]>,
+    bash_functions: Arc<[BashFunctionEntry]>,
     components: Option<Arc<Mutex<InstalledComponents>>>,
     publication: Publication,
     pending_persistence: Option<PendingPersistence>,
@@ -70,6 +72,13 @@ pub struct AgentManagerState {
 impl AgentManagerState {
     pub fn database(&self) -> &Database {
         &self.db
+    }
+
+    /// Queue through which invocations and outside callers append events.
+    pub(crate) fn save_handle(
+        &self,
+    ) -> actors::UnboundedMailboxHandle<tool_execution::SaveRequest> {
+        self.invocation_save_handle.clone()
     }
 
     pub fn agent(&self) -> &Agent {
@@ -94,6 +103,10 @@ impl AgentManagerState {
 
     pub fn codemode_functions(&self) -> &[CodeModeEntry] {
         &self.codemode_functions
+    }
+
+    pub fn bash_functions(&self) -> &Arc<[BashFunctionEntry]> {
+        &self.bash_functions
     }
 
     /// Test seam: replace the installed tools without installing bundles.
@@ -152,6 +165,7 @@ impl AgentManagerState {
             let installed = components.lock().await;
             self.tools = Arc::clone(&installed.tools);
             self.codemode_functions = Arc::clone(&installed.codemode_functions);
+            self.bash_functions = Arc::clone(&installed.bash_functions);
         }
         self.components = Some(components);
     }
@@ -178,6 +192,7 @@ impl AgentManagerState {
             definition,
             tools: Arc::default(),
             codemode_functions: Arc::default(),
+            bash_functions: Arc::default(),
             components: None,
             context,
             pending_persistence: None,

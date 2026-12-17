@@ -4,15 +4,13 @@ use super::{
     CodeModeError, CodeModeFunction, CodeModeFunctionDefinition, CodeModeFunctionResult,
     typed_codemode_execute,
 };
+use crate::bundles::messaging::board::{self, BoardEntry};
 use llm_api::api::ToolSchema;
-use psa::api::BoardPost;
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
-use psa_store::MAX_BOARD_PAGE;
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::time::Duration;
-use time::format_description::well_known::Rfc3339;
 
 pub struct BoardMessages;
 
@@ -28,7 +26,7 @@ pub(super) struct BoardMessagesArgs {
 }
 
 fn default_limit() -> u32 {
-    200
+    board::DEFAULT_PAGE
 }
 
 impl BoardMessages {
@@ -38,51 +36,34 @@ impl BoardMessages {
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
     ) -> CodeModeFunctionResult {
-        if arguments.limit == 0 || arguments.limit > MAX_BOARD_PAGE {
-            return Err(CodeModeError {
-                exception_type: "ValueError".into(),
-                message: format!("limit must be between 1 and {MAX_BOARD_PAGE}"),
-            });
-        }
-        let posts = tokio::select! {
+        board::validate_page_limit(arguments.limit).map_err(value_error)?;
+        let read = board::read_posts(
+            context.runtime(),
+            context.session().id,
+            context.agent(),
+            arguments.after,
+            arguments.limit,
+        );
+        let entries = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err(CodeModeError::runtime("Execution cancelled")),
-            posts = context.runtime().load_board_posts(
-                context.session().id,
-                arguments.after,
-                arguments.limit,
-            ) => posts,
+            entries = read => entries,
         }
-        .map_err(|error| CodeModeError::runtime(format!("Could not read the board: {error}")))?;
-        let agent = context.agent();
-        posts
-            .iter()
-            .map(|post| board_post_value(post, agent))
-            .collect::<Result<Vec<_>, _>>()
-            .map(Value::Array)
+        .map_err(CodeModeError::runtime)?;
+        Ok(entries_value(&entries))
     }
 }
 
-/// The dict a post becomes in Python.
-pub(crate) fn board_post_value(
-    post: &BoardPost,
-    reader: &psa_agents::Agent,
-) -> Result<Value, CodeModeError> {
-    let timestamp = post
-        .timestamp
-        .format(&Rfc3339)
-        .map_err(|error| CodeModeError::runtime(error.to_string()))?;
-    let mentioned_you =
-        post.sender != reader.id && (post.everyone || post.mentions.contains(&reader.name));
-    Ok(json!({
-        "id": post.id,
-        "sender": post.sender_name,
-        "everyone": post.everyone,
-        "mentions": post.mentions,
-        "mentioned_you": mentioned_you,
-        "text": post.content,
-        "timestamp": timestamp,
-    }))
+/// The list of dicts posts become in Python.
+pub(super) fn entries_value(entries: &[BoardEntry]) -> Value {
+    serde_json::to_value(entries).unwrap_or_default()
+}
+
+pub(super) fn value_error(message: String) -> CodeModeError {
+    CodeModeError {
+        exception_type: "ValueError".into(),
+        message,
+    }
 }
 
 impl CodeModeFunction for BoardMessages {

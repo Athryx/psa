@@ -1,5 +1,9 @@
 //! Probe-backed persistent bash sessions. No server environment or filesystem is used.
 //!
+//! With `functions` set, the bash functions other bundles install are exposed
+//! in each session as commands (see `psa_agents::bash_functions`), with
+//! `psa-help` to list them and a system prompt naming them.
+//!
 //! The probe supervises process groups and kills remaining descendants when the
 //! leader exits. Unlike the Pi extension's 100ms post-exit idle timer, it cannot
 //! preserve actively writing descendants after leader exit with the current API.
@@ -7,12 +11,23 @@ mod log;
 mod session;
 mod state;
 
-use crate::codemode_functions::ToolFunction;
-use std::{path::PathBuf, time::Duration};
+use crate::{
+    bash_functions::{PSA_HELP, PsaHelp},
+    codemode_functions::ToolFunction,
+    hooks::BashFunctionsHook,
+};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use super::{Bundle, CleanupError, InstallError, Installer};
+use super::{Bundle, CleanupError, HookStage, InstallError, Installer};
 use crate::tools;
-use psa_agents::{Agent, cancellation::Cancellation, probes::ProbeHandle};
+use psa::api::{AgentId, ProbeId, SessionId};
+use psa_agents::{
+    Agent,
+    agent_context::AgentContext,
+    bash_functions::{BashFunctionEntry, BashScopes, ScopeGuard, ScopeRegistration},
+    cancellation::Cancellation,
+    probes::ProbeHandle,
+};
 use psa_store::Session;
 
 pub use state::BashHandle;
@@ -73,9 +88,49 @@ impl CollectedOutput {
     }
 }
 
+/// Commands a new session exposes, registered once the session has a name.
+pub struct SessionCommands {
+    scopes: BashScopes,
+    probe_id: ProbeId,
+    agent_id: AgentId,
+    session_id: SessionId,
+    tool_call_id: Option<String>,
+    functions: Arc<[BashFunctionEntry]>,
+}
+
+impl SessionCommands {
+    /// The agent's commands, unless `psa-help` is all it has.
+    pub fn for_agent(context: &AgentContext<'_>) -> Option<Self> {
+        let functions = context.bash_functions();
+        if !functions.iter().any(|entry| entry.name() != PSA_HELP) {
+            return None;
+        }
+        Some(Self {
+            scopes: context.runtime().bash_scopes().clone(),
+            probe_id: context.session().probe_id,
+            agent_id: context.agent().id,
+            session_id: context.session().id,
+            tool_call_id: context.tool_call_id().map(str::to_owned),
+            functions: Arc::clone(functions),
+        })
+    }
+
+    fn register(self, bash_session: String) -> ScopeGuard {
+        self.scopes.register(ScopeRegistration {
+            probe_id: self.probe_id,
+            agent_id: self.agent_id,
+            session_id: self.session_id,
+            bash_session,
+            tool_call_id: self.tool_call_id,
+            functions: self.functions,
+        })
+    }
+}
+
 /// The owner is deliberately not Clone; installed tools share only its mailbox.
 pub struct BashBundle {
     runtime: state::Runtime,
+    functions: bool,
 }
 
 impl Default for BashBundle {
@@ -85,9 +140,16 @@ impl Default for BashBundle {
 }
 
 impl BashBundle {
+    /// Bash sessions without bash functions.
     pub fn new() -> Self {
+        Self::with_functions(false)
+    }
+
+    /// Bash sessions that expose the agent's bash functions when `functions`.
+    pub fn with_functions(functions: bool) -> Self {
         Self {
             runtime: state::Runtime::new(),
+            functions,
         }
     }
 
@@ -118,6 +180,14 @@ impl Bundle for BashBundle {
         )))?;
         installer
             .add_codemode_function(ToolFunction::new(tools::CloseBash::with_handle(handle)))?;
+        if !self.functions {
+            return Ok(());
+        }
+
+        installer.expose_bash_functions();
+        installer.add_bash_function(PsaHelp)?;
+        // Runs after every bundle has registered its commands.
+        installer.add_hook(HookStage::AgentCreate, BashFunctionsHook);
         Ok(())
     }
 

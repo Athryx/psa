@@ -614,6 +614,15 @@ fn run_command(
             composer.prompt.set(Some(SlashPrompt::RenameSession))
         }
         CommandId::Rename => spawn_rename(ui, target, arguments),
+        CommandId::Interrupt => match client_shared::InterruptScope::parse(&arguments) {
+            Some(client_shared::InterruptScope::Current) => {
+                spawn(network::submit(ui, target, true));
+            }
+            Some(client_shared::InterruptScope::All) => {
+                spawn(network::interrupt_session(ui, target.session_id));
+            }
+            None => ui.write().error = Some(format!("Usage: {}", id.spec().usage())),
+        },
         CommandId::Resume => {
             spawn(network::resume_session(ui, target.session_id));
         }
@@ -961,6 +970,15 @@ fn ComposerEditor(tab: Tab, root: bool) -> Element {
     let uncertain = state.uncertain_submissions.contains(&target)
         || root && source.as_ref().is_some_and(|draft| draft.uncertain);
     let parsed = parse_composer_input(&text, Frontend::Gui);
+    // What Enter does with the typed command, while no menu row says so.
+    let preview = match &parsed {
+        ComposerInput::Command { id, .. }
+            if menu.is_none() && id.is_available(command_context(root)) =>
+        {
+            describe_command_input(&text, Frontend::Gui)
+        }
+        _ => None,
+    };
     let blocked = pending || uncertain || matches!(parsed, ComposerInput::Command { .. });
     let browser_key = state
         .drafts
@@ -1147,6 +1165,9 @@ fn ComposerEditor(tab: Tab, root: bool) -> Element {
             }
             if let Some(menu) = &menu {
                 {render_command_menu(menu, root, selected, menu_popup, menu_nodes, onselect)}
+            }
+            if let Some(preview) = preview {
+                p { class:"command-hint command-preview", "Enter: {preview}" }
             }
             if !root && matches!(parsed, ComposerInput::Command { id:CommandId::SelectAgent, .. }) {
                 p { class:"command-hint", "The /select agent command is only available before creating the root agent. Use //select to send it as text." }

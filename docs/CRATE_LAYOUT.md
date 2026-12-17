@@ -22,7 +22,9 @@ layers, and only on the listed same-layer crates.
 ```
 
 `psa_probe` is a binary, but `psa_server` also embeds it as a library to run
-its local probe. Clients (right-hand column) depend only on `psa`,
+its local probe. Both executables call `psa_probe::cli::shim::run_if_invoked`
+first in `main`, so either can act as the command shim a probe links into a
+spawned process's `PATH`. Clients (right-hand column) depend only on `psa`,
 `llm_api`, and `psa_config` from the lower layers. They use `psa_config` only
 for the data-directory layout and file formats of a server or probe on the
 same machine, for example to find the local control socket. A client
@@ -67,14 +69,14 @@ These rules matter most:
 | `llm_api` | Provider wire formats and inference requests, close to each API | PSA concepts, credentials storage |
 | `psa` | The stable high-level client API at the crate root; `psa::api` wire types, routes, and raw HTTP/SSE client shared by server, probe, and clients | Server behaviour |
 | `actors` | Mailboxes, handles, `#[mailbox]` | Domain logic |
-| `psa_shared` | Small utilities used by both server and probe: probe transport, config file locking, invocation `Cancellation`, reading and extracting wire `Archive`s | Anything with a single user (put it in that crate instead) |
+| `psa_shared` | Small utilities used by both server and probe: probe transport (two-way: the server starts operations with odd ids, the probe with even ids), config file locking, invocation `Cancellation`, reading and extracting wire `Archive`s | Anything with a single user (put it in that crate instead) |
 | `psa_config` | Formats of files in the data directory: layout and file names, `auth.toml`, server `config.toml` schema and defaults, agent definition files (`agents/*.toml`) | CLI parsing and startup resolution, discovery of config files on probes, validation that needs the runtime (bundle compatibility) |
 | `psa_store` | SQLite persistence: migrations, cursors, records for sessions, agents, events, configurations, models; offline SQLx metadata | Validation of runtime rules, agent behaviour |
 | `psa_models` | `ProviderRegistry` (provider clients from credentials, ChatGPT device sign-in and token refresh), the model catalog (sync, refresh, pins), and the `SecretStore` of named secrets bundles use (service API keys, with environment overrides) | The `auth.toml` format (uses `psa_config::auth`); which secrets exist (`psa_components::secrets`) |
 | `psa_codemode` | The Monty CodeMode engine, Python stubs, result-class preludes, the `CodeModeHost` seam | Which host functions exist and what they do (server) |
-| `psa_probe` | The standalone probe: remote file, directory, process, and sandbox operations; `probe.toml` | Server-side probe bookkeeping |
-| `psa_agents` | The agent runtime: supervisor, per-agent workers and the agent loop, `AgentContext`, `RuntimeHandle`, projection and publication, client queries, the live probe connection registry; the component interfaces (`Tool`, `Hook`, `CommandHook`, `Bundle`, `CodeModeFunction`, `Installer`, `InstalledComponents`), the `ComponentFactory` and `ConfigDiscovery` seams, shared harness prompts; test fixtures behind the `testing` feature | Concrete components, HTTP, probe transport, configuration discovery |
-| `psa_components` | Built-in bundles, tools, hooks, and codemode functions; session-shared resources (messaging coordinator, decision models); bundle validation; trace export; the list of secrets bundles use; the `BuiltinComponents` factory, which holds the server's `SecretStore` | When and how components run, persistence ownership |
+| `psa_probe` | The standalone probe: remote file, directory, process, and sandbox operations; `probe.toml`; bash command shims (`cli`): per-spawn symlink directories, the `run/cli.sock` socket, finding the caller's scope from peer credentials, and forwarding calls to the server as `InvokeCommand` | Server-side probe bookkeeping |
+| `psa_agents` | The agent runtime: supervisor, per-agent workers and the agent loop, `AgentContext`, `RuntimeHandle`, projection and publication, client queries, the live probe connection registry; the component interfaces (`Tool`, `Hook`, `CommandHook`, `Bundle`, `CodeModeFunction`, `BashFunction`, `Installer`, `InstalledComponents`); bash function scopes and serving probe `InvokeCommand` requests (`bash_functions`); `FunctionCall` event recording, the `ComponentFactory` and `ConfigDiscovery` seams, shared harness prompts; test fixtures behind the `testing` feature | Concrete components, HTTP, probe transport, configuration discovery |
+| `psa_components` | Built-in bundles, tools, hooks, codemode functions, and bash functions (`psa-help`, the board and decision commands); behaviour shared by a feature's tool, codemode, and bash surfaces in its bundle module (`bundles/messaging/board.rs`, `bundles/decision_models/calls.rs`); session-shared resources (messaging coordinator, decision models); bundle validation; trace export; the list of secrets bundles use; the `BuiltinComponents` factory, which holds the server's `SecretStore` | When and how components run, persistence ownership |
 | `psa_server` | HTTP/SSE API, the probe WebSocket route, sandboxes, config discovery (`ConfigRegistry`, which implements `ConfigDiscovery`), CLI and startup | The agent runtime, concrete components, persistence details, file formats, provider plumbing, the CodeMode engine |
 | `client_shared`, `psa_gui`, `psa_desktop` | Client projections, UI, desktop shell; in `client_shared`, the slash command registry and completion menus for every front end, the root agent choice before a new session's first message (`root_draft`), local server control (`LocalServerManager`), and executable lookup (`executables`) | Anything the server or probe needs |
 | `psa_cli` | The `psa` command: the ratatui terminal client (`tui`), and subcommands that launch and manage local server, desktop, and probe processes | Server, probe, or GUI behaviour (it runs their executables); client projections shared with the GUI (those live in `client_shared`) |
@@ -115,7 +117,8 @@ matching the ownership above, for example `{bundles,tools,hooks}` in
 ## Component seam
 
 The runtime stores installed components as trait objects (`Box<dyn DynTool>`,
-`Box<dyn DynHook>`, `Box<dyn DynBundle>`, `Box<dyn CodeModeFunction>`).
+`Box<dyn DynHook>`, `Box<dyn DynBundle>`, `Box<dyn CodeModeFunction>`,
+`Box<dyn BashFunction>`).
 Component authors implement the async traits (`Tool`, `Hook`, `CommandHook`,
 `Bundle`); blanket impls provide the object-safe forms. There are no enums of
 components in either crate.

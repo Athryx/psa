@@ -18,15 +18,15 @@ The following crates are present in the workspace. Runtime crates live under
 - `psa_cli`: the `psa` command. Without a subcommand it runs the ratatui terminal client; subcommands locate and launch the server, desktop, and probe executables and manage the local server (`psa server start|stop|restart|status|run`, `psa gui`, `psa probe run`).
 - `llm_api`: a generic wrapper over different llm api types, like OpenAI responses and completions, low level close to the api.
 - `psa_server`: the HTTP/SSE API, probe WebSocket route, sandboxes, configuration discovery, and startup; hands the runtime its components.
-- `psa_agents`: the agent runtime (supervisor, workers, agent loop, `AgentContext`) and the interfaces components implement; installs components only through a `ComponentFactory`.
+- `psa_agents`: the agent runtime (supervisor, workers, agent loop, `AgentContext`) and the interfaces components implement, including `BashFunction`s served to probe command shims; installs components only through a `ComponentFactory`.
 - `psa_components`: the built-in bundles, tools, hooks, and codemode functions, and the `BuiltinComponents` factory.
 - `psa_store`: SQLite persistence for the server (cursors, sessions, agents, events, configurations, migrations); independent of the agent runtime.
 - `psa_config`: formats of data-directory files (layout, `auth.toml` including `[secrets]`, server `config.toml` schema and defaults, agent definition files); no runtime behaviour.
 - `psa_models`: LLM provider clients from credentials (`ProviderRegistry`, including ChatGPT sign-in and token refresh), the `SecretStore` of named secrets bundles use, and the persistent model catalog.
 - `psa_codemode`: the Monty-based CodeMode engine and Python stub/result-class rendering; the server supplies checkpoints and host functions through `CodeModeHost`.
 - `psa`: client library for the psa server. `psa::api` defines the wire types and routes clients and probes use, plus a thin HTTP/SSE `Client`; the crate root adds a higher-level layer (`Context`, session and agent handles, agent specs, event ranges) for programs driving agents.
-- `psa_shared`: shared implementation utilities for the server and probe, including probe transport, local configuration locking, invocation `Cancellation`, and extraction of wire `Archive`s.
-- `psa_probe`: standalone Linux probe providing remote file, directory, and process operations over an authenticated WebSocket.
+- `psa_shared`: shared implementation utilities for the server and probe, including the two-way probe transport, local configuration locking, invocation `Cancellation`, and extraction of wire `Archive`s.
+- `psa_probe`: standalone Linux probe providing remote file, directory, and process operations over an authenticated WebSocket, and the command shims that let processes it spawns call an agent's bash functions.
 - `actors`: provides async mailboxes and handles for actor-style message passing, with the `#[mailbox]` macro supplied by `actors_macros`.
 
 # Tool authoring

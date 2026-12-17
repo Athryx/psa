@@ -7,7 +7,7 @@ use psa::api::{
     ProbeId, SandboxState,
     probes::{ContainerStatus, DirectoryEntry, Event, Operation, SandboxRequest},
 };
-use psa_shared::probe_transport::{Call, Frame, spawn_connection};
+use psa_shared::probe_transport::{Call, Frame, Side, spawn_connection};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -353,7 +353,7 @@ impl FakeProbe {
 
     async fn attach_inner(probes: &ProbeRegistry, files: Option<Arc<FakeFiles>>) -> Self {
         let (server_end, probe_end) = duplex();
-        let (connection, _requests) = spawn_connection(server_end, false);
+        let (connection, _requests) = spawn_connection(server_end, Side::Server);
         let id = crate::test_support::probe_metadata().id;
         let token = 0;
         assert!(
@@ -377,7 +377,7 @@ impl FakeProbe {
     {
         let (stop, mut stopped) = oneshot::channel();
         let task = tokio::spawn(async move {
-            let (connection, mut incoming) = spawn_connection(socket, true);
+            let (connection, mut incoming) = spawn_connection(socket, Side::Probe);
             let mut tasks = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
@@ -426,12 +426,12 @@ impl FakeProbe {
 }
 
 /// One end of an in-memory frame transport.
-struct Duplex {
+pub struct Duplex {
     sender: mpsc::UnboundedSender<Frame>,
     receiver: mpsc::UnboundedReceiver<Frame>,
 }
 
-fn duplex() -> (Duplex, Duplex) {
+pub fn duplex() -> (Duplex, Duplex) {
     let (to_probe, from_server) = mpsc::unbounded_channel();
     let (to_server, from_probe) = mpsc::unbounded_channel();
     (

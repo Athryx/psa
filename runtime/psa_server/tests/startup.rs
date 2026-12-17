@@ -58,12 +58,15 @@ async fn config_uses_data_directory_and_never_overwrites_invalid_or_explicit_fil
     );
     assert_eq!(
         config.session_defaults.model.provider,
-        llm_api::providers::ProviderType::OpenAiCodex
+        llm_api::providers::ProviderType::Openrouter
     );
-    assert_eq!(config.session_defaults.model.api_name, "gpt-5");
+    assert_eq!(
+        config.session_defaults.model.api_name,
+        "~deepseek/deepseek-flash-latest"
+    );
     assert_eq!(
         config.session_defaults.effort,
-        llm_api::providers::Effort::Medium
+        llm_api::providers::Effort::High
     );
     let generated = tokio::fs::read_to_string(&config.config_path)
         .await
@@ -75,7 +78,7 @@ async fn config_uses_data_directory_and_never_overwrites_invalid_or_explicit_fil
         Some(true)
     );
     assert!(generated.contains("[session_defaults]"));
-    assert!(generated.contains("model = \"openai_codex/gpt-5\""));
+    assert!(generated.contains("model = \"openrouter/~deepseek/deepseek-flash-latest\""));
     assert!(!generated.contains("\ntools ="));
     assert_eq!(
         config.agent_defaults.bundles,
@@ -90,12 +93,13 @@ async fn config_uses_data_directory_and_never_overwrites_invalid_or_explicit_fil
                 read_only: false,
                 search: false
             },
-            psa::api::BundleConfig::Bash,
+            psa::api::BundleConfig::Bash { functions: false },
             psa::api::BundleConfig::Subagents,
             psa::api::BundleConfig::DirectMessages,
             psa::api::BundleConfig::Goal {
                 interactive_only: true,
             },
+            psa::api::BundleConfig::CodeMode,
             psa::api::BundleConfig::Compaction {
                 reserve_tokens: 16384,
                 keep_recent_tokens: 20000,
@@ -310,7 +314,7 @@ async fn config_parses_agent_defaults_and_preserves_explicit_empty_lists() {
                 read_only: false,
                 search: false
             },
-            psa::api::BundleConfig::Bash
+            psa::api::BundleConfig::Bash { functions: false }
         ]
     );
 

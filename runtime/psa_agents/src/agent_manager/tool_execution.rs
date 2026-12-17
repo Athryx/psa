@@ -42,6 +42,8 @@ impl AgentManagerState {
             projection: Arc::new(self.context.clone()),
             tools: Arc::clone(&self.tools),
             codemode_functions: Arc::clone(&self.codemode_functions),
+            bash_functions: Arc::clone(&self.bash_functions),
+            tool_call_id: None,
             database: self.db.clone(),
             saves: self.invocation_save_handle.clone(),
         }
@@ -248,7 +250,7 @@ async fn wait_for_persistence(
 }
 
 async fn invoke(
-    snapshot: InvocationSnapshot,
+    mut snapshot: InvocationSnapshot,
     index: usize,
     call_id: String,
     arguments: serde_json::Value,
@@ -256,6 +258,7 @@ async fn invoke(
     sessions: &RuntimeHandle,
     mut cancelled: watch::Receiver<bool>,
 ) -> (String, ToolOutput) {
+    snapshot.tool_call_id = Some(call_id.clone());
     let tools = Arc::clone(&snapshot.tools);
     let tool = &tools[index];
     let mut context = AgentContext::invocation(snapshot, probe, sessions);

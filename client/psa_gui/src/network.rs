@@ -716,6 +716,23 @@ pub async fn load_board(mut ui: Signal<Ui>, session: SessionId) {
     }
 }
 
+/// `/interrupt all`: interrupts every running agent in the session.
+pub async fn interrupt_session(mut ui: Signal<Ui>, session: SessionId) {
+    let generation = ui.peek().generation;
+    let result = match client(ui) {
+        Ok(api) => client_shared::interrupt_session(&api, session).await,
+        Err(error) => Err(error),
+    };
+    if ui.peek().generation != generation {
+        return;
+    }
+    let mut state = ui.write();
+    match result {
+        Ok(count) => state.notice = Some(client_shared::describe_interrupted(count)),
+        Err(error) => state.error = Some(format!("Unable to interrupt agents: {error}")),
+    }
+}
+
 /// `/resume`: restarts every interrupted agent in the session.
 pub async fn resume_session(mut ui: Signal<Ui>, session: SessionId) {
     let generation = ui.peek().generation;

@@ -56,14 +56,23 @@ pub struct Context {
     pub bin: PathBuf,
     /// Sandbox management, present when the probe advertises sandbox support.
     pub sandboxes: Option<SandboxManager>,
+    /// Agent commands for spawned processes; absent when the command socket
+    /// could not be bound.
+    pub(crate) cli: Option<Arc<crate::cli::Cli>>,
 }
 
 pub async fn execute(operation: Operation, mut call: Call, context: Arc<Context>) {
     let sender = call.sender.clone();
     let result = match operation {
-        Operation::Spawn { command } => run_command(command, &mut call, &context.bin)
-            .await
-            .map(Some),
+        Operation::Spawn { command } => run_command(command, &mut call, &context).await.map(Some),
+        Operation::InvokeCommand { .. } => {
+            let event = Event::Error {
+                code: "unsupported_operation".into(),
+                message: "probes do not run agent commands".into(),
+            };
+            let _ = sender.finish(event).await;
+            return;
+        }
         Operation::Sandbox { request } => {
             let Some(manager) = &context.sandboxes else {
                 let event = Event::Error {
@@ -221,7 +230,8 @@ async fn execute_filesystem_operation(operation: Operation, call: &mut Call) -> 
         | Operation::UploadDir { .. }
         | Operation::SyncDir { .. }
         | Operation::Spawn { .. }
-        | Operation::Sandbox { .. } => {
+        | Operation::Sandbox { .. }
+        | Operation::InvokeCommand { .. } => {
             unreachable!()
         }
     }
@@ -434,7 +444,11 @@ fn build_stdio(value: Stdio) -> ProcessStdio {
     }
 }
 
-fn build_command(command: Command, bin: &Path) -> Result<tokio::process::Command> {
+fn build_command(
+    command: Command,
+    bin: &Path,
+    scope: Option<&crate::cli::PreparedScope>,
+) -> Result<tokio::process::Command> {
     require_absolute(&command.cwd)?;
     if command.program.is_empty() {
         return Err(
@@ -477,7 +491,14 @@ fn build_command(command: Command, bin: &Path) -> Result<tokio::process::Command
         }
     }
 
-    let mut paths = vec![bin.to_owned()];
+    let mut paths = Vec::new();
+    if let Some(scope) = scope {
+        paths.push(scope.bin().to_owned());
+        for (key, value) in scope.environment() {
+            process.env(key, value);
+        }
+    }
+    paths.push(bin.to_owned());
     if let Some(path) = path {
         paths.extend(std::env::split_paths(&path));
     }
@@ -486,12 +507,47 @@ fn build_command(command: Command, bin: &Path) -> Result<tokio::process::Command
     Ok(process)
 }
 
-async fn run_command(command: Command, call: &mut Call, bin: &Path) -> Result<ExitStatus> {
-    let mut process = build_command(command, bin)?;
+/// Run a command, exposing its agent commands while it runs.
+async fn run_command(
+    mut command: Command,
+    call: &mut Call,
+    context: &Context,
+) -> Result<ExitStatus> {
+    let scope = match (command.cli.take(), &context.cli) {
+        (Some(scope), Some(cli)) => Some(cli.prepare(scope).await?),
+        (Some(_), None) => {
+            tracing::warn!("agent commands are unavailable: the command socket is not bound");
+            None
+        }
+        (None, _) => None,
+    };
+
+    let result = supervise_command(command, call, &context.bin, context, scope.as_ref()).await;
+    if let Some(scope) = scope {
+        scope.remove().await;
+    }
+    result
+}
+
+async fn supervise_command(
+    command: Command,
+    call: &mut Call,
+    bin: &Path,
+    context: &Context,
+    scope: Option<&crate::cli::PreparedScope>,
+) -> Result<ExitStatus> {
+    let mut process = build_command(command, bin, scope)?;
     let mut child = process.spawn()?;
     let pid = child
         .id()
         .ok_or_else(|| io::Error::other("missing process ID"))?;
+    let _registration = scope.map(|scope| {
+        let cli = context
+            .cli
+            .as_ref()
+            .expect("a prepared scope has a command socket");
+        cli.register(pid, scope)
+    });
     let mut group = ProcessGroup {
         pid: Pid::from_raw(pid as i32),
         armed: true,

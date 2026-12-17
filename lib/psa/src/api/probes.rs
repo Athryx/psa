@@ -1,4 +1,8 @@
 //! Probe discovery and the versioned server-to-probe protocol.
+//!
+//! Either side of a connection may start operations. The server assigns odd
+//! request IDs and the probe even ones; the side that started an operation sends
+//! its input stream and signals, and the other side sends output and completion.
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 use time::OffsetDateTime;
@@ -6,7 +10,7 @@ use time::OffsetDateTime;
 pub use uuid::Uuid;
 
 /// Supported version of the server-to-probe WebSocket protocol.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 /// Maximum payload bytes in a binary data frame, excluding its nine-byte header.
 pub const CHUNK_SIZE: usize = 64 * 1024;
 /// Maximum number of concurrent operations on one probe connection.
@@ -264,6 +268,44 @@ pub struct Command {
     pub stdout: Stdio,
     /// Standard error routing; piped output uses protocol stream 2.
     pub stderr: Stdio,
+    /// Agent commands exposed to this process and its descendants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli: Option<CliScope>,
+}
+
+/// Agent commands a probe exposes inside one spawned process tree.
+///
+/// The probe puts a directory holding one entry per command first on the
+/// process's `PATH`. Invoking a command sends [`Operation::InvokeCommand`] to the
+/// server with this scope's `id`, after the probe has checked that the caller
+/// descends from the process.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliScope {
+    /// Server-assigned identity of the scope, made of ASCII letters, digits, and `-`.
+    pub id: String,
+    /// Command names, each of ASCII letters, digits, `.`, `_`, and `-`, not starting with `.`.
+    pub commands: Vec<String>,
+}
+
+impl CliScope {
+    /// Whether `id` is acceptable as a scope ID.
+    pub fn is_valid_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 64
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    }
+
+    /// Whether `name` is acceptable as a command name.
+    pub fn is_valid_command(name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= 64
+            && !name.starts_with('.')
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    }
 }
 
 impl Command {
@@ -278,6 +320,7 @@ impl Command {
             stdin: Stdio::Piped,
             stdout: Stdio::Piped,
             stderr: Stdio::Piped,
+            cli: None,
         }
     }
 
@@ -332,6 +375,12 @@ impl Command {
     /// Set an environment override before the probe prepends its tools to `PATH`.
     pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.insert(key.into(), Some(value.into()));
+        self
+    }
+
+    /// Expose agent commands to the process tree.
+    pub fn cli(mut self, scope: CliScope) -> Self {
+        self.cli = Some(scope);
         self
     }
 }
@@ -391,6 +440,25 @@ pub enum Operation {
     Sandbox {
         /// Sandbox lifecycle request.
         request: SandboxRequest,
+    },
+    /// Run an agent command a process invoked inside a [`CliScope`]; sent by
+    /// the probe to the server.
+    ///
+    /// With `stdin`, the probe sends the caller's input on stream 0 and closes it.
+    /// The server sends output on streams 1 and 2, then completes with an exit
+    /// code, or fails with code `command_unavailable` when the scope does not
+    /// offer the command.
+    InvokeCommand {
+        /// Scope the calling process belongs to.
+        scope: String,
+        /// Command name, as invoked.
+        name: String,
+        /// Arguments, excluding the command name.
+        args: Vec<String>,
+        /// Working directory of the calling process.
+        cwd: PathBuf,
+        /// Whether input follows on stream 0.
+        stdin: bool,
     },
 }
 

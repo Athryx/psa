@@ -198,6 +198,20 @@ impl App {
                 Ok(command) => self.run_agent_command(AgentCommand::Reprompt(command)),
                 Err(message) => self.set_error(message),
             },
+            CommandId::Interrupt => {
+                let view = self.view.as_ref().unwrap();
+                match client_shared::InterruptScope::parse(&arguments) {
+                    Some(client_shared::InterruptScope::Current) => {
+                        self.network.interrupt(view.session_id, view.agent_id)
+                    }
+                    Some(client_shared::InterruptScope::All) => {
+                        self.network.interrupt_session(view.session_id)
+                    }
+                    None => {
+                        self.set_error(format!("Usage: {}", CommandId::Interrupt.spec().usage()))
+                    }
+                }
+            }
             CommandId::Resume => {
                 let view = self.view.as_ref().unwrap();
                 self.network.resume_session(view.session_id);

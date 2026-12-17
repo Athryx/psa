@@ -1,4 +1,5 @@
 //! Linux probe runtime. Remote operations execute with this process's permissions.
+pub mod cli;
 pub mod config;
 pub mod image_hooks;
 mod operations;
@@ -8,7 +9,7 @@ pub mod tools;
 use config::ResolvedConfig;
 use futures_util::{SinkExt, StreamExt, future::ready};
 use psa::api::probes::PROTOCOL_VERSION;
-use psa_shared::probe_transport::{Frame, spawn_connection};
+use psa_shared::probe_transport::{Frame, Side, spawn_connection};
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
@@ -38,7 +39,9 @@ pub async fn run(
 ) -> Result<(), ProbeError> {
     tools::ensure_tools(&config.metadata.data_dir).await?;
     let request = build_connect_request(&config)?;
+    let (cli, _listener) = start_cli(&config).await;
     let context = Arc::new(operations::Context {
+        cli,
         bin: config.metadata.data_dir.join("bin"),
         sandboxes: config.sandbox_probe_path.clone().map(|probe_binary| {
             sandboxes::SandboxManager {
@@ -89,6 +92,35 @@ pub async fn run(
             _ = tokio::time::sleep(pause) => {}
         }
         delay = (delay * 2).min(30);
+    }
+}
+
+/// Serve agent commands on the probe's local socket. Without the socket, spawns
+/// still run but expose no commands.
+async fn start_cli(config: &ResolvedConfig) -> (Option<Arc<cli::Cli>>, Option<AbortOnDrop>) {
+    let executable = match &config.cli_executable {
+        Some(executable) => Ok(executable.clone()),
+        None => std::env::current_exe(),
+    };
+    let started = async {
+        let cli = Arc::new(cli::Cli::new(&config.metadata.data_dir, executable?));
+        let listener = cli.start().await?;
+        Ok::<_, std::io::Error>((cli, listener))
+    }
+    .await;
+    match started {
+        Ok((cli, listener)) => (Some(cli), Some(AbortOnDrop(listener))),
+        Err(error) => {
+            tracing::warn!(%error, "agent commands are unavailable");
+            (None, None)
+        }
+    }
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -146,7 +178,10 @@ async fn run_connection(
     let socket = socket
         .with(|frame| ready(Ok::<_, tungstenite::Error>(encode_socket_frame(frame))))
         .map(|result| result.map(decode_socket_message));
-    let (connection, mut incoming) = spawn_connection(socket, true);
+    let (connection, mut incoming) = spawn_connection(socket, Side::Probe);
+    if let Some(cli) = &context.cli {
+        cli.set_connection(Some(connection.clone()));
+    }
     let mut tasks = tokio::task::JoinSet::new();
 
     let shutting_down = loop {
@@ -161,6 +196,9 @@ async fn run_connection(
         }
     };
 
+    if let Some(cli) = &context.cli {
+        cli.set_connection(None);
+    }
     connection.close();
     connection.closed().await;
     while tasks.join_next().await.is_some() {}

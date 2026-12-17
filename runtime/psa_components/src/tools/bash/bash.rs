@@ -3,7 +3,7 @@ use super::{
     output::TruncationKind,
 };
 use crate::{
-    bundles::bash::{BashError, BashHandle, CollectedOutput},
+    bundles::bash::{BashError, BashHandle, CollectedOutput, SessionCommands},
     prompts,
 };
 use llm_api::api::ToolDefinition;
@@ -115,8 +115,16 @@ impl Bash {
         // Inherit the remote probe environment, never the server's process environment.
         let command = Command::new("bash", context.session().working_directory.clone())
             .args(["-c".to_owned(), arguments.command]);
+        let commands = SessionCommands::for_agent(context);
         match handle
-            .execute(probe, command, arguments.session_name, wait, cancellation)
+            .execute_with_commands(
+                probe,
+                command,
+                arguments.session_name,
+                commands,
+                wait,
+                cancellation,
+            )
             .await
         {
             Ok(result) => format_result(result, ResultMode::Initial),

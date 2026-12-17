@@ -65,6 +65,49 @@ pub enum EventType {
     InferenceResultEnd(InferenceResultEnd),
     /// Records a decision-model call. Not part of the model's context.
     DecisionCall(crate::api::DecisionCall),
+    /// Records a function an agent called from CodeMode or as a bash command.
+    /// Not part of the model's context.
+    FunctionCall(FunctionCall),
+}
+
+/// Where an agent called a function from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FunctionSurface {
+    /// A CodeMode host function, called from Python.
+    CodeMode,
+    /// A command invoked inside a bash session.
+    Bash,
+}
+
+/// One function call made by an agent, linked to the tool call it ran under.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FunctionCall {
+    /// Where the function was called from.
+    pub surface: FunctionSurface,
+    /// Tool call the function ran under: the CodeMode call, or the bash call
+    /// that started the session the command ran in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// Bash session the command ran in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bash_session: Option<String>,
+    /// Function or command name.
+    pub name: String,
+    /// CodeMode arguments as a JSON object, or command arguments as a JSON array of strings.
+    pub arguments: serde_json::Value,
+    /// Result text, or standard output for a command; possibly truncated.
+    pub output: String,
+    /// Error text, or standard error for a command; possibly truncated.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    /// Exit code of a command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Whether the call failed.
+    pub failed: bool,
+    /// Wall-clock time of the call.
+    pub duration: Duration,
 }
 
 /// Origin or role of a transcript message.

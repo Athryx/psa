@@ -31,8 +31,8 @@ to introduce new general-purpose capabilities.
   `runtime/psa_components/src/tools/`, e.g. `read_file.rs`. Keep its argument struct,
   concrete tool struct, inherent implementation, and `impl Tool` together.
 - Concrete components live in the `psa_components` crate: `bundles/`, `tools/`,
-  `hooks/`, and `codemode_functions/` hold their implementations. The interfaces
-  they implement (`Tool`, `Hook`, `CommandHook`, `Bundle`, `CodeModeFunction`,
+  `hooks/`, `codemode_functions/`, and `bash_functions/` hold their implementations. The interfaces
+  they implement (`Tool`, `Hook`, `CommandHook`, `Bundle`, `CodeModeFunction`, `BashFunction`,
   `Installer`, `ToolOutput`, `typed_tool_execute!`) and shared invocation
   cancellation live in the `psa_agents` crate, which never names a concrete
   component. Each `psa_components` module re-exports its `psa_agents`
@@ -135,7 +135,8 @@ macro are unchanged.
   demonstrate state shared by two constructed tools and a hook.
 - Agent definitions select ordered bundle configurations, e.g.
   `"bundles": [{"FileTools":{"read_only":false}}, "Bash"]`.
-  `Bash` is a unit bundle installing the bash tools. `CodeMode` installs a sequential
+  `Bash` installs the bash tools; written bare, or as `{"Bash":{"functions":true}}`
+  to also expose bash functions (see below). `CodeMode` installs a sequential
   Python REPL tool using its own bundle-owned Monty runtime.
   `FileTools { read_only, search }` requires a payload: false or omission of
   `read_only` inside that payload installs Read, Edit, and Write;
@@ -246,6 +247,53 @@ macro are unchanged.
   snapshots passed to install. Ownership scopes or runtime APIs beyond the
   existing agent/session ownership and coordination APIs still require a proposal
   and user approval.
+
+## Bash functions (commands agents call from bash)
+
+A bundle can also install commands that the agent runs inside its Bash
+sessions, for work that should not enter context through a tool call. The
+agent pipes the output into `jq`, `sed`, files, and so on. These form a
+registry separate from tools and from CodeMode functions.
+
+- Implement `BashFunction` (re-exported in `psa_components::bash_functions`),
+  one command per file under `runtime/psa_components/src/bash_functions/`.
+  Install it with `installer.add_bash_function(MyCommand)` from the bundle
+  that owns the feature, unconditionally. Names are restricted to
+  `[A-Za-z0-9._-]`, may not start with `.`, and must be unique per agent.
+- Commands are exposed only when the agent's `Bash` bundle has
+  `functions = true` (`{ Bash = { functions = true } }`), which calls
+  `installer.expose_bash_functions()`. Otherwise installation drops every
+  registered command, so bundles never need to know about the flag.
+- When a feature is offered both as CodeMode functions and as commands, put
+  the behaviour in the bundle's module with plain inputs (runtime, session
+  and agent IDs or snapshots) and typed results, and keep both surfaces as
+  thin wrappers that parse arguments, call it, and format the result. The
+  board (`bundles/messaging/board.rs`, also used by the `post_message` tool)
+  and decisions (`bundles/decision_models/calls.rs`) are the examples.
+- Use a typed `#[derive(clap::Args)]` struct and `typed_bash_execute!(Args,
+  Output, method)`. The method takes `(args, stdin: Option<Vec<u8>>,
+  &BashFunctionContext, Cancellation)` and returns `Result<Output,
+  CommandError>`. clap supplies `--help` and usage errors (exit 2).
+- `Output` decides the formats: `String` is text only, and `Json<T:
+  Serialize>` prints text by default and JSON with `--json`. Implement
+  `CommandOutput` for your own type to choose the text form.
+- `CommandError::new(msg).with_exit_code(n)` writes `msg` to stderr. Its
+  default exit code is 1.
+- Commands run outside the agent loop, in parallel with it. Use
+  `BashFunctionContext`: ids, working directory, `runtime()`, `probe()`,
+  `load_agent`/`load_session`, and `record_events`. Do not reach into worker
+  state. State that CodeMode stages with a tool result, such as the board read
+  cursor, is staged with `stage_private_event` and saved with the call's
+  `FunctionCall` event before the output returns; `load_latest_private_event`
+  sees both. Return promptly once the `Cancellation` fires (the caller
+  disconnected); `cancellation_timeout()` bounds the wait.
+- With the flag set, the Bash bundle installs `psa-help` and the hook that
+  lists commands in the system prompt. A Bash session gets a command scope only when the agent has
+  commands besides `psa-help`. Every call is recorded as a `FunctionCall`
+  event linked to the Bash tool call that started the session.
+- Test with `psa_agents::bash_functions::serve_probe_request` over
+  `fake_probe::duplex()`, as `psa_agents/src/tests/bash_functions/tests.rs`
+  and `psa_components/src/tests/bash_functions/tests.rs` do.
 
 ## Secrets for external services
 

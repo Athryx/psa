@@ -9,8 +9,16 @@ enum StartupError {
     Server(#[from] psa_server::server::ServerError),
 }
 
+fn main() -> Result<(), StartupError> {
+    // The embedded local probe links this executable as agent commands.
+    if let Some(code) = psa_probe::cli::shim::run_if_invoked() {
+        std::process::exit(code);
+    }
+    start()
+}
+
 #[tokio::main]
-async fn main() -> Result<(), StartupError> {
+async fn start() -> Result<(), StartupError> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

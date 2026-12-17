@@ -37,6 +37,7 @@ fn components(config: &ResolvedAgentConfig) -> AgentComponents {
             tools: Vec::new(),
             hooks: Vec::new(),
             codemode_functions: Vec::new(),
+            bash_functions: Vec::new(),
         })
         .collect();
     let hook = |stage, name: &str| InstalledHook {
@@ -109,7 +110,7 @@ fn bundle_parameters_are_labeled_fields_and_units_have_none() {
         .collect();
     assert!(labels.contains(&"Base prompt".to_owned()), "{labels:?}");
     assert!(labels.contains(&"Project context".to_owned()), "{labels:?}");
-    assert!(bundle_parameters(&BundleConfig::Bash).is_empty());
+    assert!(bundle_parameters(&BundleConfig::Bash { functions: false }).is_empty());
 }
 
 #[test]
