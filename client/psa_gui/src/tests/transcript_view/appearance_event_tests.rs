@@ -169,6 +169,68 @@ fn linked_row_root() -> Element {
     }
 }
 
+fn tool_call_with_activity_root() -> Element {
+    let ui = use_signal(|| Ui::new(DesktopSettings::default()));
+    use_context_provider(|| ui);
+    let payload = use_hook(|| {
+        let call = psa::api::events::ToolCall {
+            call_id: "call-1".into(),
+            tool_name: "codemode".into(),
+            arguments: r#"{"code":"await send_message(agent_name='worker', message='hi')"}"#.into(),
+            metadata: Default::default(),
+        };
+        let envelope: EventEnvelope = serde_json::from_value(serde_json::json!({
+            "session_id": 3, "agent_id": 1, "position": 1,
+            "event": {
+                "id": 1, "source_agent_id": 1, "timestamp": "2026-01-01T00:00:00Z",
+                "kind": serde_json::to_value(EventType::ToolCall(call)).unwrap(),
+            },
+        }))
+        .unwrap();
+        RowPayload::Committed(1, std::sync::Arc::new(envelope))
+    });
+    let link = |request: &str, recipient: &str| psa::api::events::AgentMessageLink {
+        request_id: request.into(),
+        sender: AgentId(1),
+        sender_name: "sender".into(),
+        recipient: AgentId(2),
+        recipient_name: recipient.into(),
+    };
+    let function_call = psa::api::events::FunctionCall {
+        surface: psa::api::events::FunctionSurface::CodeMode,
+        tool_call_id: Some("call-1".into()),
+        bash_session: None,
+        function_call_id: Some("fc-1".into()),
+        function_id: Some(psa::api::ToolId::SendMessage),
+        name: "send_message".into(),
+        arguments: serde_json::json!({"agent_name": "worker"}),
+        output: String::new(),
+        error: String::new(),
+        exit_code: None,
+        failed: false,
+        duration: std::time::Duration::from_millis(1500),
+    };
+    let activity = CallActivity {
+        deliveries: vec![link("r2", "direct-recipient")],
+        function_calls: vec![(function_call, vec![link("r1", "worker")])],
+    };
+    rsx! {
+        CachedEventRow { payload, result: None, activity, preferences: RowPreferences::from(&UiPreferences::default()) }
+    }
+}
+
+#[test]
+fn tool_rows_link_their_deliveries_and_list_function_calls() {
+    let mut dom = VirtualDom::new(tool_call_with_activity_root);
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("direct-recipient"), "{html}");
+    assert!(html.contains("class=\"function-call-name\""), "{html}");
+    assert!(html.contains("send_message"), "{html}");
+    assert!(html.contains(">worker<"), "{html}");
+    assert!(html.contains("1.5s"), "{html}");
+}
+
 #[test]
 fn sender_links_open_the_sender_at_the_sending_call() {
     use dioxus::core::Mutation;

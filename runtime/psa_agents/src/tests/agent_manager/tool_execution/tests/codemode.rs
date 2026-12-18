@@ -31,7 +31,7 @@ async fn nested_contexts_have_independent_snapshots_and_shared_registry() {
     let second = parent.child_invocation().unwrap();
     assert_eq!(parent.codemode_functions().len(), 1);
     assert_eq!(first.codemode_functions().len(), 1);
-    let old_id = parent.projection().last_event_id;
+    let old_id = head(&parent);
     let events = [NewEvent::new(EventType::Log(Log {
         error: false,
         message: "child save".into(),
@@ -44,9 +44,9 @@ async fn nested_contexts_have_independent_snapshots_and_shared_registry() {
     };
     let (saved, ()) = tokio::join!(save, service);
     let saved = saved.unwrap();
-    assert_eq!(first.projection().last_event_id, saved[0].id);
-    assert_eq!(second.projection().last_event_id, old_id);
-    assert_eq!(parent.projection().last_event_id, old_id);
+    assert_eq!(head(&first), saved[0].id);
+    assert_eq!(head(&second), old_id);
+    assert_eq!(head(&parent), old_id);
 
     let mixed = [
         EventBatchItem::Public(result_event("nested")),
@@ -61,8 +61,8 @@ async fn nested_contexts_have_independent_snapshots_and_shared_registry() {
     let (saved, ()) = tokio::join!(save, service);
     let saved = saved.unwrap();
     assert_eq!(saved.len(), 1);
-    assert_eq!(first.projection().last_event_id, saved[0].id);
-    assert_eq!(second.projection().last_event_id, old_id);
+    assert_eq!(head(&first), saved[0].id);
+    assert_eq!(head(&second), old_id);
     assert_eq!(
         first
             .load_latest_private_event(psa_store::PrivateEventKind::CodeModeSnapshot)
@@ -81,7 +81,7 @@ async fn nested_contexts_have_independent_snapshots_and_shared_registry() {
     ];
     let saved = borrowed.save_event_batch(&mixed).await.unwrap();
     assert_eq!(saved.len(), 1);
-    assert_eq!(borrowed.projection().last_event_id, saved[0].id);
+    assert_eq!(head(&borrowed), saved[0].id);
     assert_eq!(
         borrowed
             .load_latest_private_event(psa_store::PrivateEventKind::CodeModeSnapshot)
@@ -349,7 +349,7 @@ async fn draining_saves_replies_to_invalid_batch_and_persists_next_request() {
     ));
     let saved = valid.unwrap().unwrap();
     assert_eq!(saved.events.len(), 1);
-    assert_eq!(saved.projection.last_event_id, saved.events[0].id);
+    assert_eq!(EventId(saved.agent.next_event_id.0 - 1), saved.events[0].id);
     let mut cursor = fixture.database.read().await.unwrap();
     let events = cursor.load_all_events(agent).await.unwrap();
     assert!(

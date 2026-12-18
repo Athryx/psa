@@ -68,6 +68,10 @@ pub enum EventType {
     /// Records a function an agent called from CodeMode or as a bash command.
     /// Not part of the model's context.
     FunctionCall(FunctionCall),
+    /// Records an agent message a call delivered, so clients can link the call
+    /// to the message in the recipient's transcript. Not part of the model's
+    /// context.
+    MessageDelivered(MessageDelivered),
 }
 
 /// Where an agent called a function from.
@@ -85,13 +89,21 @@ pub enum FunctionSurface {
 pub struct FunctionCall {
     /// Where the function was called from.
     pub surface: FunctionSurface,
-    /// Tool call the function ran under: the CodeMode call, or the bash call
-    /// that started the session the command ran in.
+    /// Tool call the function ran under: the CodeMode call, or the latest
+    /// bash tool call on the session the command ran in when it was called.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
     /// Bash session the command ran in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bash_session: Option<String>,
+    /// Identifies this call, so events it caused, such as
+    /// [`MessageDelivered`], can name it. Absent in older events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_call_id: Option<String>,
+    /// The function's identity, the same on every surface it is offered on.
+    /// Absent in older events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_id: Option<crate::api::ToolId>,
     /// Function or command name.
     pub name: String,
     /// CodeMode arguments as a JSON object, or command arguments as a JSON array of strings.
@@ -110,6 +122,19 @@ pub struct FunctionCall {
     pub duration: Duration,
 }
 
+/// An agent message delivered by a call. A direct tool call has only
+/// `tool_call_id`; a CodeMode or bash function also has `function_call_id`,
+/// matching its [`FunctionCall`], and `tool_call_id` names the call that
+/// function ran under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageDelivered {
+    pub link: AgentMessageLink,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_call_id: Option<String>,
+}
+
 /// Origin or role of a transcript message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MessageType {
@@ -126,9 +151,9 @@ pub enum MessageType {
 }
 
 /// One agent-to-agent message. The same link is recorded on both sides: on the
-/// received [`MessageType::Subagent`] message, and on the result of the
-/// `send_message` or `create_agent` call that sent it, so clients can jump
-/// between them by `request_id`.
+/// received [`MessageType::Subagent`] message, and in the sender's
+/// [`MessageDelivered`] event (on the [`ToolResult`] of the call that sent it
+/// in older transcripts), so clients can jump between them by `request_id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentMessageLink {

@@ -1,10 +1,9 @@
 use super::{
-    Tool, ToolOutput, ToolSystemPrompt,
+    ToolSystemPrompt,
     file_ops::{format_io_error, lock_file, resolve_path, write_bytes},
-    typed_tool_execute,
 };
-use crate::prompts;
-use llm_api::api::ToolDefinition;
+use crate::agent_functions::{AgentFunction, CodeModeSurface, FunctionError, ToolSurface};
+use psa::api::ToolId;
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use psa_shared::probe_transport::ProbeError;
 use schemars::JsonSchema;
@@ -15,118 +14,109 @@ pub struct Write;
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
-struct WriteArgs {
+pub struct WriteArgs {
     /// Path to the file to write (relative or absolute)
     path: String,
     /// Content to write to the file
     content: String,
 }
 
-impl Write {
-    async fn execute_typed(
-        &self,
-        arguments: WriteArgs,
-        context: &mut AgentContext<'_>,
-        mut cancellation: Cancellation,
-    ) -> ToolOutput {
-        let probe = match context.probe() {
-            Ok(probe) => probe,
-            Err(error) => return write_error(&error, Path::new(&arguments.path), "open"),
-        };
+impl AgentFunction for Write {
+    type Input = WriteArgs;
+    type Output = String;
 
-        let path = tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => {
-                return ToolOutput::error(prompts::tool_interrupted());
-            }
-            result = resolve_path(probe, &arguments.path, &context.session().working_directory) => match result {
-                Ok(path) => path,
-                Err(error) => return write_error(&error, Path::new(&arguments.path), "open"),
-            }
-        };
-
-        // Share the mutation queue with edit; cancellation also interrupts lock waits.
-        let _guard = tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => {
-                return ToolOutput::error(prompts::tool_interrupted());
-            }
-            guard = lock_file(context.session().probe_id, &path) => guard,
-        };
-
-        let parent = path.parent().unwrap_or(&path);
-        tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => {
-                return ToolOutput::error(prompts::tool_interrupted());
-            }
-            result = probe.create_dir(parent) => {
-                if let Err(error) = result {
-                    return write_error(&error, parent, "mkdir");
-                }
-            }
-        }
-
-        tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => {
-                return ToolOutput::error(prompts::tool_interrupted());
-            }
-            result = write_bytes(probe, &path, arguments.content.as_bytes()) => {
-                if let Err(error) = result {
-                    return write_error(&error, &path, "open");
-                }
-            }
-        }
-
-        ToolOutput::success(prompts::text(format!(
-            "Successfully wrote to {}",
-            arguments.path
-        )))
-    }
-}
-
-// The shared formatter bounds errors to 50 KiB on UTF-8 boundaries.
-fn write_error(error: &ProbeError, path: &Path, operation: &str) -> ToolOutput {
-    ToolOutput::error(prompts::text(format_io_error(error, path, operation)))
-}
-
-impl Tool for Write {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::Write
+    fn id(&self) -> ToolId {
+        ToolId::Write
     }
 
-    fn tool_definition(&self) -> ToolDefinition {
-        ToolDefinition::for_type::<WriteArgs>(
-            "write",
-            "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
-            Some(false),
-        )
+    fn name(&self) -> &'static str {
+        "write"
     }
 
-    fn system_prompt(&self) -> ToolSystemPrompt {
-        ToolSystemPrompt {
-            tools: Some("Create or overwrite files".into()),
-            rules: vec!["Use write only for new files or complete rewrites.".into()],
-        }
+    fn description(&self) -> String {
+        "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.".into()
     }
 
     fn cancellation_timeout(&self) -> Duration {
         Duration::from_secs(3)
     }
 
-    typed_tool_execute!(WriteArgs, execute_typed);
+    async fn execute(
+        &self,
+        arguments: WriteArgs,
+        context: &mut AgentContext<'_>,
+        mut cancellation: Cancellation,
+    ) -> Result<String, FunctionError> {
+        let probe = context
+            .probe()
+            .map_err(|error| write_error(&error, Path::new(&arguments.path), "open"))?;
+
+        let path = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(FunctionError::cancelled()),
+            result = resolve_path(probe, &arguments.path, &context.session().working_directory) => {
+                result.map_err(|error| write_error(&error, Path::new(&arguments.path), "open"))?
+            }
+        };
+
+        // Share the mutation queue with edit; cancellation also interrupts lock waits.
+        let _guard = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(FunctionError::cancelled()),
+            guard = lock_file(context.session().probe_id, &path) => guard,
+        };
+
+        let parent = path.parent().unwrap_or(&path);
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(FunctionError::cancelled()),
+            result = probe.create_dir(parent) => {
+                result.map_err(|error| write_error(&error, parent, "mkdir"))?;
+            }
+        }
+
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(FunctionError::cancelled()),
+            result = write_bytes(probe, &path, arguments.content.as_bytes()) => {
+                result.map_err(|error| write_error(&error, &path, "open"))?;
+            }
+        }
+
+        Ok(format!("Successfully wrote to {}", arguments.path))
+    }
+}
+
+impl ToolSurface for Write {
+    fn system_prompt(&self) -> ToolSystemPrompt {
+        ToolSystemPrompt {
+            tools: Some("Create or overwrite files".into()),
+            rules: vec!["Use write only for new files or complete rewrites.".into()],
+        }
+    }
+}
+
+impl CodeModeSurface for Write {
+    fn is_async(&self) -> bool {
+        true
+    }
+}
+
+// The shared formatter bounds errors to 50 KiB on UTF-8 boundaries.
+fn write_error(error: &ProbeError, path: &Path, operation: &str) -> FunctionError {
+    FunctionError::failed(format_io_error(error, path, operation))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use llm_api::api::{ContentBlock, parse_tool_arguments};
+    use crate::tools::Tool;
+    use llm_api::api::parse_tool_arguments;
     use serde_json::json;
 
     #[test]
     fn schema_and_prompts_match_pi() {
-        let definition = Write.tool_definition();
+        let definition = Tool::definition(&Write);
         let parameters = serde_json::to_value(&definition.parameters).unwrap();
 
         assert_eq!(definition.name, "write");
@@ -149,13 +139,13 @@ mod tests {
             "Content to write to the file"
         );
         assert_eq!(
-            Write.system_prompt(),
+            Tool::system_prompt(&Write),
             ToolSystemPrompt {
                 tools: Some("Create or overwrite files".into()),
                 rules: vec!["Use write only for new files or complete rewrites.".into()],
             }
         );
-        assert_eq!(Write.cancellation_timeout(), Duration::from_secs(3));
+        assert_eq!(Tool::cancellation_timeout(&Write), Duration::from_secs(3));
         assert!(
             definition
                 .parameters
@@ -199,18 +189,14 @@ mod tests {
     #[test]
     fn error_preview_is_byte_bounded_and_retains_unicode_ends() {
         let error = ProbeError::Protocol(format!("start{}end", "界".repeat(30_000)));
-        let output = write_error(&error, Path::new("/tmp/文件"), "open");
-        assert!(output.error);
-        let [ContentBlock::Text(block)] = output.content.as_slice() else {
-            panic!("expected one text block");
-        };
+        let block = write_error(&error, Path::new("/tmp/文件"), "open");
         let full = format_io_error(&error, Path::new("/tmp/文件"), "open");
-        assert!(block.text.len() <= 50 * 1024);
-        assert!(block.text.contains("[... middle truncated ...]"));
-        assert!(block.text.starts_with(&full[..full.find('界').unwrap()]));
+        assert!(block.message.len() <= 50 * 1024);
+        assert!(block.message.contains("[... middle truncated ...]"));
+        assert!(block.message.starts_with(&full[..full.find('界').unwrap()]));
         assert!(
             block
-                .text
+                .message
                 .ends_with(&full[full.rfind('界').unwrap() + '界'.len_utf8()..])
         );
     }

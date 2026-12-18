@@ -6,7 +6,6 @@ use super::{
     Bundle, CleanupError, HookStage, InstallError, Installer, messaging::SessionMessaging,
     session::SessionBundleHandle,
 };
-use crate::codemode_functions::ToolFunction;
 use crate::hooks::subagent_identity::SubagentIdentity;
 use crate::tools::subagents::{CreateAgent, ListAgents, WaitMessage};
 use psa_agents::Agent;
@@ -44,16 +43,13 @@ impl Bundle for SubagentsBundle {
         let handle = self.handle.clone();
         if !self.templates.is_empty() {
             installer.add_tool(CreateAgent::new(handle.clone(), self.templates.clone()))?;
-            installer.add_codemode_function(ToolFunction::new(CreateAgent::new(
-                handle.clone(),
-                self.templates.clone(),
-            )))?;
+            installer
+                .add_codemode_function(CreateAgent::new(handle.clone(), self.templates.clone()))?;
         }
         installer.add_tool(WaitMessage::with_handle(handle.clone()))?;
         installer.add_tool(ListAgents::with_handle(handle.clone()))?;
-        installer
-            .add_codemode_function(ToolFunction::new(WaitMessage::with_handle(handle.clone())))?;
-        installer.add_codemode_function(ToolFunction::new(ListAgents::with_handle(handle)))?;
+        installer.add_codemode_function(WaitMessage::with_handle(handle.clone()))?;
+        installer.add_codemode_function(ListAgents::with_handle(handle))?;
         installer.add_hook(
             HookStage::AgentCreate,
             SubagentIdentity::new(self.templates.clone()),

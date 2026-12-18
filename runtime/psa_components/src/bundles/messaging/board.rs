@@ -4,7 +4,9 @@
 
 use super::SessionMessaging;
 use crate::prompts;
-use psa::api::{AgentDefinitionId, AgentId, BoardPost, BundleId, SessionId};
+use psa::api::{
+    AgentDefinitionId, AgentId, BoardPost, BundleId, SessionId, events::AgentMessageLink,
+};
 use psa_agents::{Agent, runtime_handle::RuntimeHandle};
 use psa_store::{MAX_BOARD_PAGE, MAX_BOARD_POST_BYTES, NewBoardPost};
 use serde::Serialize;
@@ -18,7 +20,7 @@ pub(crate) const DEFAULT_PAGE: u32 = 200;
 const EVERYONE: &str = "everyone";
 
 /// One post as an agent reads it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct BoardEntry {
     pub(crate) id: u64,
     pub(crate) sender: String,
@@ -114,7 +116,7 @@ struct Mentions<'a> {
 }
 
 /// Post `message` and deliver it to the agents it mentions. Returns a report
-/// of what was posted and delivered.
+/// of what was posted and delivered, and the delivered messages.
 pub(crate) async fn post_message(
     messaging: &SessionMessaging,
     runtime: &RuntimeHandle,
@@ -122,7 +124,7 @@ pub(crate) async fn post_message(
     poster: &Agent,
     message: &str,
     mentions: &[String],
-) -> Result<String, String> {
+) -> Result<(String, Vec<AgentMessageLink>), String> {
     messaging.require_session(session)?;
     if message.trim().is_empty() {
         return Err("message must be nonempty".into());
@@ -153,6 +155,7 @@ pub(crate) async fn post_message(
         .map_err(|error| error.to_string())?;
 
     let mut delivered = Vec::new();
+    let mut links = Vec::new();
     let mut failed = Vec::new();
     for recipient in &mentions.recipients {
         let header = if mentions.everyone {
@@ -169,8 +172,9 @@ pub(crate) async fn post_message(
             )
             .await;
         match sent {
-            Ok(_) => {
+            Ok(link) => {
                 messaging.note_delivery(recipient.id);
+                links.push(link);
                 delivered.push(recipient.name.as_str());
             }
             Err(error) => failed.push(format!("{}: {error}", recipient.name)),
@@ -187,7 +191,7 @@ pub(crate) async fn post_message(
     if !failed.is_empty() {
         report.push_str(&format!(" Could not deliver to {}.", failed.join("; ")));
     }
-    Ok(report)
+    Ok((report, links))
 }
 
 /// Resolve every mention before anything is posted, so one bad name posts nothing.

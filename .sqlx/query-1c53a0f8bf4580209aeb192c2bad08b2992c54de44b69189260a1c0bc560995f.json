@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO event_message_delivered (event_pk,value) VALUES (?,?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "1c53a0f8bf4580209aeb192c2bad08b2992c54de44b69189260a1c0bc560995f"
+}

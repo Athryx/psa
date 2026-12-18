@@ -20,18 +20,20 @@ use std::time::Duration;
 #[macro_export]
 macro_rules! typed_tool_execute {
     ($arguments:ty, $execute_typed:ident) => {
-        async fn execute(
-            &self,
+        fn execute<'a>(
+            &'a self,
             arguments: $crate::__private::serde_json::Value,
-            context: &mut $crate::agent_context::AgentContext<'_>,
+            context: &'a mut $crate::agent_context::AgentContext<'_>,
             mut cancellation: $crate::cancellation::Cancellation,
-        ) -> $crate::tools::ToolOutput {
-            if cancellation.is_cancelled() {
-                return $crate::tools::ToolOutput::error($crate::prompts::tool_interrupted());
-            }
+        ) -> $crate::__private::BoxFuture<'a, $crate::tools::ToolOutput> {
+            Box::pin(async move {
+                if cancellation.is_cancelled() {
+                    return $crate::tools::ToolOutput::error($crate::prompts::tool_interrupted());
+                }
 
-            let arguments =
-                match $crate::__private::llm_api::api::parse_tool_arguments::<$arguments>(arguments)
+                let arguments = match $crate::__private::llm_api::api::parse_tool_arguments::<
+                    $arguments,
+                >(arguments)
                 {
                     Ok(arguments) => arguments,
                     Err(error) => {
@@ -41,7 +43,8 @@ macro_rules! typed_tool_execute {
                     }
                 };
 
-            self.$execute_typed(arguments, context, cancellation).await
+                self.$execute_typed(arguments, context, cancellation).await
+            })
         }
     };
 }
@@ -90,8 +93,6 @@ pub struct ToolOutput {
     pub codemode_fields: Option<serde_json::Map<String, serde_json::Value>>,
     /// Private events committed atomically with this tool result.
     pub private_events: Vec<psa_store::PrivateEvent>,
-    /// Agent message this call delivered; client-facing only.
-    pub delivery: Option<psa::api::events::AgentMessageLink>,
 }
 
 impl ToolOutput {
@@ -101,7 +102,6 @@ impl ToolOutput {
             error: false,
             codemode_fields: None,
             private_events: Vec::new(),
-            delivery: None,
         }
     }
 
@@ -111,7 +111,6 @@ impl ToolOutput {
             error: true,
             codemode_fields: None,
             private_events: Vec::new(),
-            delivery: None,
         }
     }
 
@@ -135,7 +134,7 @@ pub enum ExecutionMode {
 
 /// Resolve the persisted tool snapshot and decode JSON before any side effects.
 pub(crate) fn prepare_call(
-    tools: &[Box<dyn DynTool>],
+    tools: &[Box<dyn Tool>],
     call: &api::ToolCall,
     context: &AgentProjection,
     running: bool,
@@ -164,7 +163,7 @@ pub(crate) fn prepare_call(
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub async fn execute(
-    tools: &[Box<dyn DynTool>],
+    tools: &[Box<dyn Tool>],
     call: &api::ToolCall,
     context: &mut AgentContext<'_>,
     interrupted: &mut bool,
@@ -173,7 +172,9 @@ pub async fn execute(
     let (index, arguments) = match prepare_call(
         tools,
         call,
-        context.projection(),
+        context
+            .borrowed_projection()
+            .expect("the test seam runs with the worker's state"),
         !*interrupted && context.agent().state == AgentState::Running,
     ) {
         Ok(prepared) => prepared,
@@ -196,7 +197,25 @@ pub async fn execute(
     context.update_session(session);
     *interrupted |= cancelled;
 
-    result.unwrap_or_else(|| ToolOutput::error(prompts::tool_timed_out()))
+    let Some(mut output) = result else {
+        return ToolOutput::error(prompts::tool_timed_out());
+    };
+    attach_staged_private_events(&mut output, context);
+    output
+}
+
+/// Save what the call staged with its result, unless it returned an event of
+/// the same kind itself.
+pub(crate) fn attach_staged_private_events(output: &mut ToolOutput, context: &AgentContext<'_>) {
+    for event in context.take_staged_private_events() {
+        if !output
+            .private_events
+            .iter()
+            .any(|own| own.kind() == event.kind())
+        {
+            output.private_events.push(event);
+        }
+    }
 }
 
 fn is_incomplete_call(context: &AgentProjection, call_id: &str) -> bool {
@@ -220,68 +239,20 @@ pub(crate) fn failed_tool_result(call_id: String, content: ToolResult) -> ToolRe
     }
 }
 
-/// An installed tool as the agent runtime stores it. Implement [`Tool`]; the
-/// blanket impl provides this object-safe form.
-pub trait DynTool: Send + Sync + 'static {
-    fn id(&self) -> ToolId;
-    fn tool_definition(&self) -> ToolDefinition;
-    fn system_prompt(&self) -> ToolSystemPrompt;
-    fn execution_mode(&self) -> ExecutionMode;
-    fn cancellation_timeout(&self) -> Duration;
-    fn codemode_result_type(&self) -> Option<CodeModeResultType>;
-    fn execute<'a>(
-        &'a self,
-        arguments: serde_json::Value,
-        context: &'a mut AgentContext<'_>,
-        cancellation: Cancellation,
-    ) -> BoxFuture<'a, ToolOutput>;
-}
-
-impl<T: Tool + 'static> DynTool for T {
-    fn id(&self) -> ToolId {
-        Tool::id(self)
-    }
-
-    fn tool_definition(&self) -> ToolDefinition {
-        Tool::tool_definition(self)
-    }
-
-    fn system_prompt(&self) -> ToolSystemPrompt {
-        Tool::system_prompt(self)
-    }
-
-    fn execution_mode(&self) -> ExecutionMode {
-        Tool::execution_mode(self)
-    }
-
-    fn cancellation_timeout(&self) -> Duration {
-        Tool::cancellation_timeout(self)
-    }
-
-    fn codemode_result_type(&self) -> Option<CodeModeResultType> {
-        Tool::codemode_result_type(self)
-    }
-
-    fn execute<'a>(
-        &'a self,
-        arguments: serde_json::Value,
-        context: &'a mut AgentContext<'_>,
-        cancellation: Cancellation,
-    ) -> BoxFuture<'a, ToolOutput> {
-        Box::pin(Tool::execute(self, arguments, context, cancellation))
-    }
-}
-
 /// Installed tools, shared between a worker and its invocation snapshots.
-pub type Tools = std::sync::Arc<[Box<dyn DynTool>]>;
+pub type Tools = std::sync::Arc<[Box<dyn Tool>]>;
 
 /// A native model tool. Persist auxiliary events through the context; the worker
 /// persists the returned content and error flag as a separate tool response.
-pub trait Tool: Send + Sync {
+///
+/// Most tools are [`AgentFunction`](crate::agent_functions::AgentFunction)s
+/// with [`ToolSurface`](crate::agent_functions::ToolSurface); implement this
+/// trait directly only for what an agent function cannot express.
+pub trait Tool: Send + Sync + 'static {
     /// The stable identity persisted with tool definition snapshots.
     fn id(&self) -> ToolId;
 
-    fn tool_definition(&self) -> ToolDefinition;
+    fn definition(&self) -> ToolDefinition;
 
     /// Additional system-prompt guidance, independent of the API tool schema.
     fn system_prompt(&self) -> ToolSystemPrompt {
@@ -299,10 +270,10 @@ pub trait Tool: Send + Sync {
         None
     }
 
-    fn execute(
-        &self,
+    fn execute<'a>(
+        &'a self,
         arguments: serde_json::Value,
-        context: &mut AgentContext<'_>,
+        context: &'a mut AgentContext<'_>,
         cancellation: Cancellation,
-    ) -> impl std::future::Future<Output = ToolOutput> + Send;
+    ) -> BoxFuture<'a, ToolOutput>;
 }

@@ -1,13 +1,14 @@
-use super::{
-    super::{CodeModeResultType, Tool, ToolOutput, ToolSystemPrompt, typed_tool_execute},
-    output::TruncationKind,
-};
+use super::{super::ToolSystemPrompt, output::TruncationKind};
 use crate::{
+    agent_functions::{
+        AgentFunction, CodeModeSurface, Failure, FunctionError, ResultClass, StructuredOutput,
+        ToolSurface,
+    },
     bundles::bash::{BashError, BashHandle, CollectedOutput, SessionCommands},
     prompts,
 };
 use llm_api::api::ToolDefinition;
-use psa::api::probes::Command;
+use psa::api::{ToolId, probes::Command};
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,7 @@ use std::time::Duration;
 /// The bash session's state when this call returned; a later call returns a new
 /// result. str() gives the same text as the bash tools.
 #[derive(Serialize, JsonSchema)]
-pub(super) struct BashResult {
+pub struct BashResult {
     /// Pass as session_name to interact_bash and close_bash.
     session_name: String,
     /// Output since the previous call; head and tail only when long.
@@ -34,15 +35,29 @@ pub(super) struct BashResult {
     waited: f64,
     /// File holding the full output; None once deleted after a clean run.
     log_path: Option<String>,
+    /// What the bash tools show.
+    #[serde(skip)]
+    text: String,
+    /// The command failed: a spawn error, a non-zero exit, or a signal.
+    #[serde(skip)]
+    failed: bool,
 }
 
-pub(super) fn bash_result_type() -> CodeModeResultType {
-    CodeModeResultType::for_type::<BashResult>()
+impl StructuredOutput for BashResult {
+    fn render_text(&self) -> String {
+        self.text.clone()
+    }
+
+    fn failure(&self) -> Option<Failure> {
+        self.failed.then(|| Failure {
+            exit_code: self.exit_code.filter(|code| *code != 0).unwrap_or(1),
+        })
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct BashArgs {
+pub struct BashArgs {
     /// Shell command to execute
     command: String,
     /// Wait up to this many milliseconds (default 60000, max 300000); return a session if still running
@@ -67,12 +82,12 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
-pub(super) fn yield_duration(value: Option<f64>, fallback: u64) -> Result<Duration, ToolOutput> {
+pub(super) fn yield_duration(value: Option<f64>, fallback: u64) -> Result<Duration, FunctionError> {
     let ms = value.unwrap_or(fallback as f64);
     if !ms.is_finite() || ms.fract() != 0.0 || !(0.0..=300_000.0).contains(&ms) {
-        return Err(ToolOutput::error(prompts::text(
+        return Err(FunctionError::invalid_value(
             "yield_time_ms must be an integer between 0 and 300000",
-        )));
+        ));
     }
     Ok(Duration::from_millis(ms as u64))
 }
@@ -83,35 +98,51 @@ pub struct Bash {
 
 impl Bash {
     pub(crate) fn definition() -> ToolDefinition {
-        ToolDefinition::for_type::<BashArgs>(
-            "bash",
-            "Execute a bash command in the current working directory. Returns stdout and stderr, truncated to the last 2000 lines or 50KB. Waits up to yield_time_ms (default 60000, max 300000); if still running, returns a named background session. Background output is continuously saved to a file.",
-            Some(false),
-        )
+        ToolDefinition::for_type::<BashArgs>("bash", DESCRIPTION, Some(false))
     }
 
     pub(crate) fn with_handle(handle: BashHandle) -> Self {
         Self { handle }
     }
+}
 
-    async fn execute_typed(
+const DESCRIPTION: &str = "Execute a bash command in the current working directory. Returns stdout and stderr, truncated to the last 2000 lines or 50KB. Waits up to yield_time_ms (default 60000, max 300000); if still running, returns a named background session. Background output is continuously saved to a file.";
+
+impl AgentFunction for Bash {
+    type Input = BashArgs;
+    type Output = ResultClass<BashResult>;
+
+    fn id(&self) -> ToolId {
+        ToolId::Bash
+    }
+
+    fn name(&self) -> &'static str {
+        "bash"
+    }
+
+    fn description(&self) -> String {
+        DESCRIPTION.into()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(10)
+    }
+
+    async fn execute(
         &self,
         arguments: BashArgs,
         context: &mut AgentContext<'_>,
         cancellation: Cancellation,
-    ) -> ToolOutput {
-        let wait = match yield_duration(
+    ) -> Result<ResultClass<BashResult>, FunctionError> {
+        let wait = yield_duration(
             arguments.yield_time_ms.or(arguments.yield_timeout_ms),
             60_000,
-        ) {
-            Ok(wait) => wait,
-            Err(error) => return error,
-        };
+        )?;
         let handle = &self.handle;
-        let probe = match context.probe() {
-            Ok(probe) => probe.clone(),
-            Err(error) => return ToolOutput::error(prompts::text(error.to_string())),
-        };
+        let probe = context
+            .probe()
+            .map_err(|error| FunctionError::failed(error.to_string()))?
+            .clone();
         // Inherit the remote probe environment, never the server's process environment.
         let command = Command::new("bash", context.session().working_directory.clone())
             .args(["-c".to_owned(), arguments.command]);
@@ -127,46 +158,41 @@ impl Bash {
             )
             .await
         {
-            Ok(result) => format_result(result, ResultMode::Initial),
-            Err(error) => backend_error(error),
+            Ok(result) => Ok(ResultClass(format_result(result, ResultMode::Initial))),
+            Err(error) => Err(backend_error(error)),
         }
     }
 }
 
-impl Tool for Bash {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::Bash
-    }
-
-    fn tool_definition(&self) -> ToolDefinition {
-        Self::definition()
-    }
-
+impl ToolSurface for Bash {
     fn system_prompt(&self) -> ToolSystemPrompt {
         ToolSystemPrompt {
             tools: Some("Execute bash commands; long-running commands yield a session for interact_bash/close_bash".into()),
             rules: Vec::new(),
         }
     }
-
-    fn cancellation_timeout(&self) -> Duration {
-        Duration::from_secs(10)
-    }
-
-    fn codemode_result_type(&self) -> Option<CodeModeResultType> {
-        Some(bash_result_type())
-    }
-
-    typed_tool_execute!(BashArgs, execute_typed);
 }
 
-pub(super) fn backend_error(error: BashError) -> ToolOutput {
-    if matches!(error, BashError::Interrupted) {
-        return ToolOutput::error(prompts::tool_interrupted());
+impl CodeModeSurface for Bash {
+    fn is_async(&self) -> bool {
+        true
     }
-    ToolOutput::error(prompts::text(
-        prompts::truncate_middle(&error.to_string(), 51_200).into_owned(),
-    ))
+}
+
+/// Commands run in the session from now on are recorded under this call.
+pub(super) fn note_latest_call(context: &AgentContext<'_>, session_name: &str) {
+    context.runtime().bash_scopes().update_tool_call_id(
+        context.agent().id,
+        session_name,
+        context.tool_call_id().map(str::to_owned),
+    );
+}
+
+pub(super) fn backend_error(error: BashError) -> FunctionError {
+    if matches!(error, BashError::Interrupted) {
+        return FunctionError::cancelled();
+    }
+    FunctionError::failed(prompts::truncate_middle(&error.to_string(), 51_200))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -221,8 +247,8 @@ fn describe_signal(signal: i32) -> String {
     format!("{name} (signal {signal})")
 }
 
-pub(super) fn format_result(result: CollectedOutput, mode: ResultMode) -> ToolOutput {
-    let fields = BashResult {
+pub(super) fn format_result(result: CollectedOutput, mode: ResultMode) -> BashResult {
+    let mut fields = BashResult {
         session_name: result.name.clone(),
         output: result.output.content.clone(),
         exit_code: result.exit_code,
@@ -235,11 +261,15 @@ pub(super) fn format_result(result: CollectedOutput, mode: ResultMode) -> ToolOu
             .log_path
             .as_ref()
             .map(|path| path.display().to_string()),
+        text: String::new(),
+        failed: false,
     };
-    format_text(result, mode).with_codemode_fields(&fields)
+    (fields.text, fields.failed) = format_text(result, mode);
+    fields
 }
 
-fn format_text(result: CollectedOutput, mode: ResultMode) -> ToolOutput {
+/// The text the bash tools show, and whether the command failed.
+fn format_text(result: CollectedOutput, mode: ResultMode) -> (String, bool) {
     let t = &result.output.truncation;
     // A signal from this call's own close is expected; any other one killed the command.
     let killed = result.signal.filter(|_| !result.stopped);
@@ -344,25 +374,19 @@ fn format_text(result: CollectedOutput, mode: ResultMode) -> ToolOutput {
             "\n\n[{finished_note}Command ran for {elapsed}{waited}.{suffix}]"
         ));
     }
-    if failed {
-        ToolOutput::error(prompts::text(text))
-    } else {
-        ToolOutput::success(prompts::text(text))
-    }
+    (text, failed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_functions::FunctionErrorKind;
     use crate::tools::bash::output::OutputAccumulator;
-    use llm_api::api::{ContentBlock, parse_tool_arguments};
+    use llm_api::api::parse_tool_arguments;
     use serde_json::json;
 
-    fn text(output: ToolOutput) -> (String, bool) {
-        let ContentBlock::Text(block) = &output.content[0] else {
-            panic!("expected text")
-        };
-        (block.text.clone(), output.error)
+    fn text(result: BashResult) -> (String, bool) {
+        (result.text, result.failed)
     }
 
     fn collected(content: &str) -> CollectedOutput {
@@ -431,17 +455,14 @@ mod tests {
         }
         assert_eq!(format_size(1280), "1.3KB");
         assert!(
-            Bash::with_handle(crate::bundles::bash::BashBundle::new().handle())
-                .system_prompt()
-                .rules
-                .is_empty()
+            ToolSurface::system_prompt(&Bash::with_handle(
+                crate::bundles::bash::BashBundle::new().handle()
+            ))
+            .rules
+            .is_empty()
         );
-        let output = backend_error(BashError::Interrupted);
-        assert!(output.error);
-        assert_eq!(
-            serde_json::to_value(output.content).unwrap(),
-            serde_json::to_value(prompts::tool_interrupted()).unwrap()
-        );
+        let error = backend_error(BashError::Interrupted);
+        assert_eq!(error.kind, FunctionErrorKind::Cancelled);
     }
 
     #[test]

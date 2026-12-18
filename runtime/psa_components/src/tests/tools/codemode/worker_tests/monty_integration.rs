@@ -30,7 +30,7 @@ async fn real_worker_persists_snapshots_errors_output_and_registered_functions()
     let engine = Arc::new(MontyEngine::new(binary));
     let mut state = fixture
         .state(
-            vec![Box::new(CodeMode::new(engine.clone())) as Box<dyn crate::tools::DynTool>],
+            vec![Box::new(CodeMode::new(engine.clone())) as Box<dyn crate::tools::Tool>],
             &[],
         )
         .await;
@@ -154,6 +154,120 @@ async fn real_worker_persists_snapshots_errors_output_and_registered_functions()
     fixture.close().await;
 }
 
+/// Delivers a message from CodeMode, as `send_message` does.
+struct Deliver;
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct DeliverInput {}
+
+impl crate::agent_functions::AgentFunction for Deliver {
+    type Input = DeliverInput;
+    type Output = String;
+
+    fn id(&self) -> psa::api::ToolId {
+        psa::api::ToolId::SendMessage
+    }
+
+    fn name(&self) -> &'static str {
+        "deliver"
+    }
+
+    fn description(&self) -> String {
+        "Deliver a message.".into()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(1)
+    }
+
+    async fn execute(
+        &self,
+        _input: DeliverInput,
+        context: &mut AgentContext<'_>,
+        _cancellation: Cancellation,
+    ) -> Result<String, crate::agent_functions::FunctionError> {
+        let link = AgentMessageLink {
+            request_id: "request-1".into(),
+            sender: context.agent().id,
+            sender_name: context.agent().name.clone(),
+            recipient: psa::api::AgentId(99),
+            recipient_name: "worker".into(),
+        };
+        context
+            .record_delivery(link)
+            .await
+            .map_err(|error| crate::agent_functions::FunctionError::failed(error.to_string()))?;
+        Ok("sent".into())
+    }
+}
+
+impl crate::agent_functions::CodeModeSurface for Deliver {
+    fn is_async(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn real_worker_links_function_calls_and_their_deliveries() {
+    let Some(binary) = std::env::var_os("PSA_MONTY_WORKER") else {
+        eprintln!("skipping real Monty integration: PSA_MONTY_WORKER is not set");
+        return;
+    };
+    let fixture = Fixture::new().await;
+    let engine = Arc::new(MontyEngine::new(binary));
+    let mut state = fixture
+        .state(
+            vec![Box::new(CodeMode::new(engine.clone())) as Box<dyn crate::tools::Tool>],
+            &[],
+        )
+        .await;
+    state.set_codemode_functions(crate::codemode_functions::listed_entries([
+        Box::new(Deliver) as Box<dyn crate::codemode_functions::CodeModeFunction>,
+    ]));
+
+    state = invoke_codemode(
+        &fixture,
+        state,
+        "script",
+        "import asyncio\nprint(asyncio.run(deliver()))",
+    )
+    .await;
+    let (error, text) = load_tool_result(&fixture, &state, "script").await;
+    assert!(!error, "{text}");
+    assert_eq!(text.trim(), "sent");
+
+    let events = fixture
+        .runtime
+        .handle
+        .load_all_agent_events(state.session().id, state.agent().id)
+        .await
+        .unwrap();
+    let call = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            EventType::FunctionCall(call) => Some(call.clone()),
+            _ => None,
+        })
+        .expect("function call recorded");
+    let delivered = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            EventType::MessageDelivered(delivered) => Some(delivered.clone()),
+            _ => None,
+        })
+        .expect("delivery recorded");
+    assert_eq!(call.function_id, Some(psa::api::ToolId::SendMessage));
+    assert_eq!(call.tool_call_id.as_deref(), Some("script"));
+    assert!(call.function_call_id.is_some());
+    assert_eq!(delivered.tool_call_id.as_deref(), Some("script"));
+    assert_eq!(delivered.function_call_id, call.function_call_id);
+    assert_eq!(delivered.link.request_id, "request-1".into());
+
+    drop(state);
+    engine.close().await;
+    fixture.close().await;
+}
+
 #[tokio::test]
 async fn real_worker_unknown_calls_raise_name_error_without_awaiting() {
     let Some(binary) = std::env::var_os("PSA_MONTY_WORKER") else {
@@ -164,7 +278,7 @@ async fn real_worker_unknown_calls_raise_name_error_without_awaiting() {
     let engine = Arc::new(MontyEngine::new(binary));
     let mut state = fixture
         .state(
-            vec![Box::new(CodeMode::new(engine.clone())) as Box<dyn crate::tools::DynTool>],
+            vec![Box::new(CodeMode::new(engine.clone())) as Box<dyn crate::tools::Tool>],
             &[],
         )
         .await;
@@ -265,7 +379,7 @@ async fn real_worker_sleeps_inline_and_concurrently_with_registered_functions() 
     let engine = Arc::new(MontyEngine::new(binary));
     let mut state = fixture
         .state(
-            vec![Box::new(CodeMode::new(engine.clone())) as Box<dyn crate::tools::DynTool>],
+            vec![Box::new(CodeMode::new(engine.clone())) as Box<dyn crate::tools::Tool>],
             &[],
         )
         .await;
@@ -493,7 +607,7 @@ async fn real_worker_checkpoint_budget_failure_preserves_output_and_previous_sta
     let engine = Arc::new(MontyEngine::new(binary));
     let mut state = fixture
         .state(
-            vec![Box::new(CodeMode::new(engine.clone())) as Box<dyn crate::tools::DynTool>],
+            vec![Box::new(CodeMode::new(engine.clone())) as Box<dyn crate::tools::Tool>],
             &[],
         )
         .await;
@@ -594,7 +708,7 @@ async fn preflight_missing_worker_and_oversized_source_do_not_claim_host_effects
     let engine = Arc::new(MontyEngine::new(missing));
     let mut state = fixture
         .state(
-            vec![Box::new(CodeMode::new(engine.clone())) as Box<dyn crate::tools::DynTool>],
+            vec![Box::new(CodeMode::new(engine.clone())) as Box<dyn crate::tools::Tool>],
             &[],
         )
         .await;

@@ -148,7 +148,9 @@ pub enum BundleConfig {
         #[serde(default = "default_review_rejections")]
         max_rejections: u32,
     },
-    /// Installs tools for listing psa sessions and exporting them as traces.
+    /// Installs `list_sessions` and `export_trace` as CodeMode functions, and as
+    /// the bash commands `list-sessions` and `export-trace` when Bash functions
+    /// are enabled.
     Traces,
     /// Installs web search and page extraction tools backed by a search service.
     /// The service's API key is a server secret, never part of this configuration.
@@ -368,8 +370,10 @@ pub enum BundleId {
     Reprompt,
 }
 
-/// Identity of an installed native agent tool, independent of construction data.
-/// Tools are installed through their owning [`BundleConfig`].
+/// Identity of a tool or function, independent of construction data and the
+/// same on every surface it is offered on: a tool, a CodeMode function, or a
+/// bash command. Tools and functions are installed through their owning
+/// [`BundleConfig`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolId {
     /// Reads file contents.
@@ -420,6 +424,99 @@ pub enum ToolId {
     Grep,
     /// Finds files by glob pattern with fd.
     Find,
+    /// Reads the session's message board.
+    BoardMessages,
+    /// Reads the board posts that are new since the last read.
+    NewBoardMessages,
+    /// Asks a decision model a structured question.
+    Decide,
+    /// Lists the decision models an agent may ask.
+    ListDecisionModels,
+    /// Shows a CodeMode function's stub.
+    CodeModeHelp,
+    /// Reads earlier tool results from CodeMode.
+    PriorResults,
+    /// Lists the agent's bash commands.
+    PsaHelp,
+}
+
+impl ToolId {
+    /// Every ID, in declaration order.
+    pub const ALL: [ToolId; 31] = [
+        ToolId::Read,
+        ToolId::Edit,
+        ToolId::Write,
+        ToolId::Bash,
+        ToolId::InteractBash,
+        ToolId::CloseBash,
+        ToolId::CodeMode,
+        ToolId::ResetCodeMode,
+        ToolId::SetGoal,
+        ToolId::SetGoalStatus,
+        ToolId::AskQuestion,
+        ToolId::CreateAgent,
+        ToolId::SendMessage,
+        ToolId::WaitMessage,
+        ToolId::ListAgents,
+        ToolId::RecordResult,
+        ToolId::ExportTrace,
+        ToolId::ListSessions,
+        ToolId::WebSearch,
+        ToolId::WebExtract,
+        ToolId::PostMessage,
+        ToolId::Ls,
+        ToolId::Grep,
+        ToolId::Find,
+        ToolId::BoardMessages,
+        ToolId::NewBoardMessages,
+        ToolId::Decide,
+        ToolId::ListDecisionModels,
+        ToolId::CodeModeHelp,
+        ToolId::PriorResults,
+        ToolId::PsaHelp,
+    ];
+
+    /// A stable snake_case name, as stored.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ToolId::Read => "read",
+            ToolId::Edit => "edit",
+            ToolId::Write => "write",
+            ToolId::Bash => "bash",
+            ToolId::InteractBash => "interact_bash",
+            ToolId::CloseBash => "close_bash",
+            ToolId::CodeMode => "codemode",
+            ToolId::ResetCodeMode => "reset_codemode",
+            ToolId::SetGoal => "set_goal",
+            ToolId::SetGoalStatus => "set_goal_status",
+            ToolId::AskQuestion => "ask_question",
+            ToolId::CreateAgent => "create_agent",
+            ToolId::SendMessage => "send_message",
+            ToolId::WaitMessage => "wait_message",
+            ToolId::ListAgents => "list_agents",
+            ToolId::RecordResult => "record_result",
+            ToolId::ExportTrace => "export_trace",
+            ToolId::ListSessions => "list_sessions",
+            ToolId::WebSearch => "web_search",
+            ToolId::WebExtract => "web_extract",
+            ToolId::PostMessage => "post_message",
+            ToolId::Ls => "ls",
+            ToolId::Grep => "grep",
+            ToolId::Find => "find",
+            ToolId::BoardMessages => "board_messages",
+            ToolId::NewBoardMessages => "new_board_messages",
+            ToolId::Decide => "decide",
+            ToolId::ListDecisionModels => "list_decision_models",
+            ToolId::CodeModeHelp => "codemode_help",
+            ToolId::PriorResults => "prior_results",
+            ToolId::PsaHelp => "psa_help",
+        }
+    }
+
+    /// The ID [`Self::as_str`] names.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|id| id.as_str() == name)
+    }
 }
 
 /// When an installed hook runs in an agent's lifecycle.

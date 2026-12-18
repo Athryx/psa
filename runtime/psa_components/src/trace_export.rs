@@ -355,6 +355,13 @@ impl Converter<'_> {
                     text: serde_json::to_string(call).unwrap_or_default(),
                 },
             ),
+            EventType::MessageDelivered(delivered) => self.push(
+                t,
+                EventKind::Context {
+                    kind: "message_delivered".into(),
+                    text: serde_json::to_string(delivered).unwrap_or_default(),
+                },
+            ),
             EventType::ProviderItem(_) | EventType::NewContext => {}
         }
     }

@@ -119,7 +119,7 @@ fn arguments() -> serde_json::Value {
     json!({"name":"worker-one","task":"do work","agent_template":"worker-template"})
 }
 
-fn output_text(output: &ToolOutput) -> String {
+fn output_text(output: &crate::tools::ToolOutput) -> String {
     output
         .content
         .iter()
@@ -130,7 +130,7 @@ fn output_text(output: &ToolOutput) -> String {
         .collect()
 }
 
-async fn next_command<F: Future<Output = ToolOutput>>(
+async fn next_command<F: Future<Output = crate::tools::ToolOutput>>(
     run: Pin<&mut F>,
     manager: &mut actors::Mailbox<SupervisorCommand>,
 ) -> SupervisorCommand {
@@ -159,7 +159,7 @@ async fn cancelled_creation(cancel_at: CancelAt, fail_submission: bool, fail_int
             AgentContext::with_optional_probe(&mut fixture.state, None, &fixture.sessions);
         let (cancel, cancellation) = Cancellation::channel();
         let mut cancel = Some(cancel);
-        let run = tool.execute(arguments(), &mut context, cancellation);
+        let run = crate::tools::Tool::execute(&tool, arguments(), &mut context, cancellation);
         tokio::pin!(run);
         let SupervisorCommand::AgentsCreated { agents } =
             next_command(run.as_mut(), &mut fixture.manager).await
@@ -294,7 +294,7 @@ async fn uncancelled_creation_reports_submission_result_without_interrupting() {
             let mut context =
                 AgentContext::with_optional_probe(&mut fixture.state, None, &fixture.sessions);
             let (_cancel, cancellation) = Cancellation::channel();
-            let run = tool.execute(arguments(), &mut context, cancellation);
+            let run = crate::tools::Tool::execute(&tool, arguments(), &mut context, cancellation);
             tokio::pin!(run);
             let SupervisorCommand::AgentsCreated { agents } =
                 next_command(run.as_mut(), &mut fixture.manager).await
@@ -358,7 +358,7 @@ async fn pre_cancelled_creation_has_no_child_or_manager_side_effects() {
     let output = {
         let mut context =
             AgentContext::with_optional_probe(&mut fixture.state, None, &fixture.sessions);
-        tool.execute(arguments(), &mut context, cancellation).await
+        crate::tools::Tool::execute(&tool, arguments(), &mut context, cancellation).await
     };
     assert!(output.error);
     assert_eq!(

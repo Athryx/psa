@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support as support;
-use llm_api::api::ToolSchema;
+use llm_api::api::ToolDefinition;
 use psa_agents::{
     NewAgent, agent_context::AgentContext, agent_manager::AgentManagerState,
     cancellation::Cancellation, probes::ProbeRegistry, publication::Publication,
@@ -35,12 +35,12 @@ impl TestFunction {
 }
 
 impl CodeModeFunction for TestFunction {
-    fn definition(&self) -> CodeModeFunctionDefinition {
-        CodeModeFunctionDefinition {
-            name: "test_typed".into(),
-            description: "Test typed function".into(),
-            parameters: ToolSchema::for_type::<TestArgs>(),
-        }
+    fn id(&self) -> psa::api::ToolId {
+        psa::api::ToolId::PriorResults
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::for_type::<TestArgs>("test_typed", "Test typed function", None)
     }
 
     fn cancellation_timeout(&self) -> Duration {

@@ -1,6 +1,7 @@
 //! Scopes of bash sessions that expose commands, keyed by the ID the probe reports.
 
-use super::BashFunctionEntry;
+use super::BashFunction;
+use crate::agent_context::InstalledFunctions;
 use psa::api::{AgentId, ProbeId, SessionId, probes::CliScope};
 use std::{
     collections::HashMap,
@@ -15,9 +16,26 @@ pub struct ScopeRegistration {
     pub session_id: SessionId,
     /// Name of the bash session.
     pub bash_session: String,
-    /// Tool call that started the bash session.
-    pub tool_call_id: Option<String>,
-    pub functions: Arc<[BashFunctionEntry]>,
+    /// The latest bash tool call on the session: the one that started it, then
+    /// each call that polled or closed it. A command is recorded under it.
+    pub tool_call_id: Mutex<Option<String>>,
+    /// What the agent had installed when the session started; its bash
+    /// functions are the commands the scope offers.
+    pub installed: InstalledFunctions,
+}
+
+impl ScopeRegistration {
+    pub fn functions(&self) -> &[Box<dyn BashFunction>] {
+        self.installed.bash_functions()
+    }
+
+    /// The tool call a command run now is recorded under.
+    pub fn tool_call_id(&self) -> Option<String> {
+        self.tool_call_id
+            .lock()
+            .expect("scope tool call poisoned")
+            .clone()
+    }
 }
 
 /// Registered scopes. Shared by clones; a registration lasts until its guard drops.
@@ -30,9 +48,9 @@ impl BashScopes {
     pub fn register(&self, registration: ScopeRegistration) -> ScopeGuard {
         let id = psa::api::probes::Uuid::new_v4().simple().to_string();
         let commands = registration
-            .functions
+            .functions()
             .iter()
-            .map(BashFunctionEntry::name)
+            .map(|function| function.definition().name)
             .collect();
         self.scopes
             .lock()
@@ -52,6 +70,23 @@ impl BashScopes {
             .get(id)
             .filter(|scope| scope.probe_id == probe)
             .cloned()
+    }
+
+    /// Record `tool_call_id` as the latest bash tool call on `agent`'s session
+    /// `bash_session`, for the commands run in it from now on.
+    pub fn update_tool_call_id(
+        &self,
+        agent: AgentId,
+        bash_session: &str,
+        tool_call_id: Option<String>,
+    ) {
+        let scopes = self.scopes.lock().expect("scope registry poisoned");
+        let matching = scopes
+            .values()
+            .filter(|scope| scope.agent_id == agent && scope.bash_session == bash_session);
+        for scope in matching {
+            *scope.tool_call_id.lock().expect("scope tool call poisoned") = tool_call_id.clone();
+        }
     }
 
     fn remove(&self, id: &str) {

@@ -5,6 +5,7 @@
 
 use psa::api::events::ToolDefinition;
 
+pub mod agent_functions;
 pub mod bash_functions;
 pub mod bundles;
 pub mod codemode_functions;

@@ -1,9 +1,13 @@
 use super::{
-    super::{CodeModeResultType, Tool, ToolOutput, ToolSystemPrompt, typed_tool_execute},
-    bash::{ResultMode, backend_error, bash_result_type, format_result},
+    super::ToolSystemPrompt,
+    bash::{BashResult, ResultMode, backend_error, format_result, note_latest_call},
 };
-use crate::bundles::bash::BashHandle;
+use crate::{
+    agent_functions::{AgentFunction, CodeModeSurface, FunctionError, ResultClass, ToolSurface},
+    bundles::bash::BashHandle,
+};
 use llm_api::api::ToolDefinition;
+use psa::api::ToolId;
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -11,7 +15,7 @@ use std::time::Duration;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct CloseBashArgs {
+pub struct CloseBashArgs {
     /// Name of the background bash session to kill
     session_name: String,
 }
@@ -22,56 +26,65 @@ pub struct CloseBash {
 
 impl CloseBash {
     pub(crate) fn definition() -> ToolDefinition {
-        ToolDefinition::for_type::<CloseBashArgs>(
-            "close_bash",
-            "Kill a background bash session and its process tree. Returns output since the last poll (last 2000 lines / 50KB); its full output log is retained.",
-            Some(false),
-        )
+        ToolDefinition::for_type::<CloseBashArgs>("close_bash", DESCRIPTION, Some(false))
     }
 
     pub(crate) fn with_handle(handle: BashHandle) -> Self {
         Self { handle }
     }
-
-    async fn execute_typed(
-        &self,
-        arguments: CloseBashArgs,
-        _context: &mut AgentContext<'_>,
-        _cancellation: Cancellation,
-    ) -> ToolOutput {
-        let handle = &self.handle;
-        match handle.close(arguments.session_name).await {
-            Ok(result) => format_result(result, ResultMode::Close),
-            Err(error) => backend_error(error),
-        }
-    }
 }
 
-impl Tool for CloseBash {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::CloseBash
+const DESCRIPTION: &str = "Kill a background bash session and its process tree. Returns output since the last poll (last 2000 lines / 50KB); its full output log is retained.";
+
+impl AgentFunction for CloseBash {
+    type Input = CloseBashArgs;
+    type Output = ResultClass<BashResult>;
+
+    fn id(&self) -> ToolId {
+        ToolId::CloseBash
     }
 
-    fn tool_definition(&self) -> ToolDefinition {
-        Self::definition()
+    fn name(&self) -> &'static str {
+        "close_bash"
     }
 
-    fn system_prompt(&self) -> ToolSystemPrompt {
-        ToolSystemPrompt {
-            tools: Some("Stop a background bash session by name".into()),
-            rules: Vec::new(),
-        }
+    fn description(&self) -> String {
+        DESCRIPTION.into()
     }
 
     fn cancellation_timeout(&self) -> Duration {
         Duration::from_secs(10)
     }
 
-    fn codemode_result_type(&self) -> Option<CodeModeResultType> {
-        Some(bash_result_type())
+    async fn execute(
+        &self,
+        arguments: CloseBashArgs,
+        context: &mut AgentContext<'_>,
+        _cancellation: Cancellation,
+    ) -> Result<ResultClass<BashResult>, FunctionError> {
+        note_latest_call(context, &arguments.session_name);
+        let result = self
+            .handle
+            .close(arguments.session_name)
+            .await
+            .map_err(backend_error)?;
+        Ok(ResultClass(format_result(result, ResultMode::Close)))
     }
+}
 
-    typed_tool_execute!(CloseBashArgs, execute_typed);
+impl CodeModeSurface for CloseBash {
+    fn is_async(&self) -> bool {
+        true
+    }
+}
+
+impl ToolSurface for CloseBash {
+    fn system_prompt(&self) -> ToolSystemPrompt {
+        ToolSystemPrompt {
+            tools: Some("Stop a background bash session by name".into()),
+            rules: Vec::new(),
+        }
+    }
 }
 
 #[cfg(test)]

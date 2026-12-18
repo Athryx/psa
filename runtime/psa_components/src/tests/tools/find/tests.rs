@@ -87,7 +87,7 @@ fn results_are_relative_with_limits_and_errors() {
 
 #[test]
 fn schema_matches_pi() {
-    let definition = Find.tool_definition();
+    let definition = crate::tools::Tool::definition(&Find);
     assert_eq!(definition.name, "find");
     let schema = serde_json::to_value(&definition.parameters).unwrap();
     assert_eq!(schema["required"], json!(["pattern"]));

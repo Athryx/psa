@@ -391,7 +391,7 @@ fn duplicate_api_names_are_rejected_independently_of_id() {
             name: "read".into(),
         })
         .unwrap_err();
-    assert!(error.message.contains("duplicate tool API name: read"));
+    assert!(error.message.contains("duplicate tool name: read"));
 }
 
 #[test]
@@ -605,7 +605,7 @@ async fn codemode_registry_rejects_recursive_and_completion_tools() {
     let names: Vec<_> = installer
         .codemode_functions()
         .iter()
-        .map(|entry| entry.function.definition().name)
+        .map(|function| function.definition().name)
         .collect();
     assert_eq!(names, ["prior_results", "help"]);
     installer

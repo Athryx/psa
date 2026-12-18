@@ -35,9 +35,9 @@ impl Bundle for FileToolsBundle {
             installer.add_tool(Ls)?;
             installer.add_tool(Grep)?;
             installer.add_tool(Find)?;
-            installer.add_codemode_function(ToolFunction::new(Ls))?;
-            installer.add_codemode_function(ToolFunction::new(Grep))?;
-            installer.add_codemode_function(ToolFunction::new(Find))?;
+            installer.add_codemode_function(Ls)?;
+            installer.add_codemode_function(Grep)?;
+            installer.add_codemode_function(Find)?;
         }
         if self.read_only {
             return Ok(());
@@ -45,8 +45,8 @@ impl Bundle for FileToolsBundle {
 
         installer.add_tool(Edit)?;
         installer.add_tool(Write)?;
-        installer.add_codemode_function(ToolFunction::new(Edit))?;
-        installer.add_codemode_function(ToolFunction::new(Write))?;
+        installer.add_codemode_function(Edit)?;
+        installer.add_codemode_function(Write)?;
         Ok(())
     }
 

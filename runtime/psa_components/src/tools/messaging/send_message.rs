@@ -1,51 +1,74 @@
-use super::{find_agent_by_name, format_delivery_output, require_messaging};
+use super::{bound_result, find_agent_by_name, record_deliveries, require_messaging};
 use crate::{
+    agent_functions::{
+        AgentFunction, CodeModeSurface, FunctionError, FunctionErrorKind, ToolSurface,
+    },
     bundles::messaging::SessionMessaging,
-    prompts,
-    tools::{Tool, ToolOutput, typed_tool_execute},
 };
 use llm_api::api::ToolDefinition;
+use psa::api::ToolId;
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::time::Duration;
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SendMessageArgs {
+pub struct SendMessageArgs {
     /// Name of the receiving agent, as shown by list_agents.
     agent_name: String,
     message: String,
 }
+
 pub struct SendMessage {
     handle: SessionMessaging,
 }
+
+const DESCRIPTION: &str = "Send a message to another agent in this session, such as a child you started or your parent. The message is attributed to you, and an idle agent resumes work to handle it.";
+
 impl SendMessage {
     pub fn with_handle(handle: SessionMessaging) -> Self {
         Self { handle }
     }
+
     pub(crate) fn definition() -> ToolDefinition {
-        ToolDefinition::for_type::<SendMessageArgs>(
-            "send_message",
-            "Send a message to another agent in this session, such as a child you started or your parent. The message is attributed to you, and an idle agent resumes work to handle it.",
-            Some(false),
-        )
+        ToolDefinition::for_type::<SendMessageArgs>("send_message", DESCRIPTION, Some(false))
     }
-    async fn execute_typed(
+}
+
+impl AgentFunction for SendMessage {
+    type Input = SendMessageArgs;
+    type Output = String;
+
+    fn id(&self) -> ToolId {
+        ToolId::SendMessage
+    }
+
+    fn name(&self) -> &'static str {
+        "send_message"
+    }
+
+    fn description(&self) -> String {
+        DESCRIPTION.into()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(2)
+    }
+
+    async fn execute(
         &self,
         args: SendMessageArgs,
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
-    ) -> ToolOutput {
-        let handle = match require_messaging(&self.handle, context) {
-            Ok(handle) => handle,
-            Err(error) => return ToolOutput::error(prompts::text(error)),
-        };
+    ) -> Result<String, FunctionError> {
+        let handle = require_messaging(&self.handle, context).map_err(FunctionError::failed)?;
         let SendMessageArgs {
             agent_name: name,
             message,
         } = args;
         if message.trim().is_empty() {
-            return ToolOutput::error(prompts::text("message must be nonempty"));
+            return Err(FunctionError::invalid_value("message must be nonempty"));
         }
 
         let caller = context.agent().id;
@@ -73,25 +96,30 @@ impl SendMessage {
         };
         let result = tokio::select! {
             biased;
-            _ = cancellation.cancelled() => Err("Message send cancelled".into()),
+            _ = cancellation.cancelled() => {
+                return Err(FunctionError::new(FunctionErrorKind::Cancelled, "Message send cancelled"));
+            }
             result = operation => result,
         };
-        format_delivery_output(result)
+        let result = match result {
+            Ok((text, link)) => {
+                record_deliveries(context, vec![link]).await;
+                Ok(text)
+            }
+            Err(error) => Err(error),
+        };
+        bound_result(result)
     }
 }
-impl Tool for SendMessage {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::SendMessage
-    }
 
-    fn tool_definition(&self) -> ToolDefinition {
-        Self::definition()
+impl ToolSurface for SendMessage {}
+
+impl CodeModeSurface for SendMessage {
+    fn is_async(&self) -> bool {
+        true
     }
-    fn cancellation_timeout(&self) -> Duration {
-        Duration::from_secs(2)
-    }
-    typed_tool_execute!(SendMessageArgs, execute_typed);
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

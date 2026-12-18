@@ -14,7 +14,7 @@ async fn sequential_codemode_calls_observe_committed_private_events() {
     let engine = Arc::new(MontyEngine::new(binary));
     let state = fixture
         .state(
-            vec![Box::new(CodeMode::new(engine.clone())) as Box<dyn crate::tools::DynTool>],
+            vec![Box::new(CodeMode::new(engine.clone())) as Box<dyn crate::tools::Tool>],
             &[
                 ("first", "codemode", json!({"code": "x = 41"})),
                 ("second", "codemode", json!({"code": "print(x + 1)"})),

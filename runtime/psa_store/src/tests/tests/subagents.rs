@@ -139,3 +139,46 @@ async fn concurrent_child_creation_reserves_names_in_the_creation_transaction() 
     assert_eq!(cursor.list_agents(session.id).await.unwrap().len(), 2);
     cursor.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn message_delivered_events_round_trip_through_the_database() {
+    use psa::api::events::{AgentMessageLink, EventType, MessageDelivered};
+
+    let (_dir, db, _session, agent) = super::fixture().await;
+    let delivered = MessageDelivered {
+        link: AgentMessageLink {
+            request_id: "request-1".into(),
+            sender: agent.id,
+            sender_name: agent.name.clone(),
+            recipient: psa::api::AgentId(99),
+            recipient_name: "worker".into(),
+        },
+        tool_call_id: Some("call-1".into()),
+        function_call_id: Some("fc_1".into()),
+    };
+
+    let mut cursor = db.write().await.unwrap();
+    cursor
+        .add_events(
+            agent.id,
+            &[crate::NewEvent::new(EventType::MessageDelivered(
+                delivered.clone(),
+            ))],
+        )
+        .await
+        .unwrap();
+    cursor.commit().await.unwrap();
+
+    let mut cursor = db.read().await.unwrap();
+    let stored: Vec<_> = cursor
+        .load_all_events(agent.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match event.kind {
+            EventType::MessageDelivered(delivered) => Some(delivered),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stored, vec![delivered]);
+}

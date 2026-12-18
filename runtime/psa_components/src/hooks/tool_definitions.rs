@@ -35,7 +35,7 @@ impl Hook for ToolDefinitionsHook {
             context
                 .tools()
                 .iter()
-                .map(|tool| (tool.id(), tool.tool_definition(), tool.system_prompt())),
+                .map(|tool| (tool.id(), tool.definition(), tool.system_prompt())),
         );
         context.save_events(&events).await?;
         Ok(())

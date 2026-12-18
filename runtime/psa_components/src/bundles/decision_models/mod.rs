@@ -12,7 +12,7 @@ mod handle;
 pub(crate) use handle::DecisionHandle;
 
 use super::{Bundle, CleanupError, InstallError, Installer, session::SessionBundleHandle};
-use crate::codemode_functions::{decide::Decide, list_decision_models::ListDecisionModels};
+use crate::agent_functions::{Decide, ListDecisionModels};
 use llm_api::providers::Model;
 use psa::api::DecisionModelSelection;
 use psa_agents::Agent;
@@ -118,10 +118,8 @@ impl Bundle for DecisionModelsBundle {
     ) -> Result<(), InstallError> {
         installer.add_help_only_codemode_function(ListDecisionModels::new(self.access.clone()))?;
         installer.add_help_only_codemode_function(Decide::new(self.access.clone()))?;
-        installer.add_bash_function(crate::bash_functions::ListDecisionModels::new(
-            self.access.clone(),
-        ))?;
-        installer.add_bash_function(crate::bash_functions::Decide::new(self.access.clone()))?;
+        installer.add_bash_function(ListDecisionModels::new(self.access.clone()))?;
+        installer.add_bash_function(Decide::new(self.access.clone()))?;
         Ok(())
     }
 

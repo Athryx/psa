@@ -1,7 +1,7 @@
 //! Worker-owned concurrent invocations. No invocation owns mutable worker state.
 
 use super::*;
-use crate::agent_context::InvocationSnapshot;
+use crate::agent_context::{InvocationSnapshot, SaveRoute};
 use crate::{
     cancellation::Cancellation,
     tools::{ExecutionMode, ToolOutput},
@@ -20,7 +20,8 @@ pub(crate) struct SaveRequest {
 pub(crate) struct SavedEvents {
     pub events: Vec<Event>,
     pub agent: Agent,
-    pub projection: Arc<AgentProjection>,
+    pub session: Session,
+    pub model_config: Option<ModelConfig>,
 }
 
 type Invocation<'a> = BoxFuture<'a, (String, ToolOutput)>;
@@ -39,13 +40,13 @@ impl AgentManagerState {
             agent: self.agent.clone(),
             session: self.session.clone(),
             definition: self.definition.clone(),
-            projection: Arc::new(self.context.clone()),
+            model_config: self.context.model_config().cloned(),
             tools: Arc::clone(&self.tools),
             codemode_functions: Arc::clone(&self.codemode_functions),
             bash_functions: Arc::clone(&self.bash_functions),
             tool_call_id: None,
             database: self.db.clone(),
-            saves: self.invocation_save_handle.clone(),
+            saves: SaveRoute::Worker(self.invocation_save_handle.clone()),
         }
     }
 
@@ -53,7 +54,8 @@ impl AgentManagerState {
         SavedEvents {
             events,
             agent: self.agent.clone(),
-            projection: Arc::new(self.context.clone()),
+            session: self.session.clone(),
+            model_config: self.context.model_config().cloned(),
         }
     }
 
@@ -61,15 +63,25 @@ impl AgentManagerState {
     /// waiter (including a panic or grace timeout) cannot retract an append.
     pub(super) async fn drain_invocation_saves(&mut self) -> Result<(), AgentError> {
         while let Ok(request) = self.invocation_saves.try_recv() {
-            match self.persist_event_batch(request.events).await {
-                Ok(events) => {
-                    let _ = request.reply.send(Ok(self.saved_events(events)));
-                }
-                Err(error @ AgentError::Database(DbError::InvalidInput(_))) => {
-                    let _ = request.reply.send(Err(error));
-                }
-                Err(error) => return Err(error),
+            self.handle_save_request(request).await?;
+        }
+        Ok(())
+    }
+
+    /// Save one queued request and reply with the saved state. Invalid input
+    /// fails only that request; other errors fail the worker.
+    pub(super) async fn handle_save_request(
+        &mut self,
+        request: SaveRequest,
+    ) -> Result<(), AgentError> {
+        match self.persist_event_batch(request.events).await {
+            Ok(events) => {
+                let _ = request.reply.send(Ok(self.saved_events(events)));
             }
+            Err(error @ AgentError::Database(DbError::InvalidInput(_))) => {
+                let _ = request.reply.send(Err(error));
+            }
+            Err(error) => return Err(error),
         }
         Ok(())
     }
@@ -112,7 +124,8 @@ impl AgentManagerState {
                 }
                 if let Some((call_id, output)) = completed.pop_front() {
                     let result = ToolResult {
-                        delivery: output.delivery,
+                        // Deliveries are `MessageDelivered` events now.
+                        delivery: None,
                         call_id,
                         content: output.content,
                         error: output.error,
@@ -281,15 +294,7 @@ async fn invoke(
     // A tool that timed out never returned what it staged its events for.
     let output = match result {
         Some(mut output) => {
-            for event in context.take_staged_private_events() {
-                if !output
-                    .private_events
-                    .iter()
-                    .any(|own| own.kind() == event.kind())
-                {
-                    output.private_events.push(event);
-                }
-            }
+            tools::attach_staged_private_events(&mut output, &context);
             output
         }
         None => ToolOutput::error(prompts::tool_timed_out()),

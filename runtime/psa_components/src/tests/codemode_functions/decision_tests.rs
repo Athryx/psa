@@ -261,7 +261,7 @@ async fn legal_models_expand_selections_in_order_keeping_the_first_of_repeats() 
 async fn listing_offers_only_legal_models_with_credentials() {
     let endpoint = fake_endpoint("200 OK", response_body(0.0)).await;
     with_context(async |context| {
-        let function = list_decision_models::ListDecisionModels::new(access(
+        let function = crate::agent_functions::ListDecisionModels::new(access(
             Some(&endpoint),
             &[fixed("openrouter/vendor/a"), DecisionModelSelection::Global],
             true,
@@ -275,7 +275,7 @@ async fn listing_offers_only_legal_models_with_credentials() {
             ])
         );
 
-        let unavailable = list_decision_models::ListDecisionModels::new(access(
+        let unavailable = crate::agent_functions::ListDecisionModels::new(access(
             None,
             &[fixed("openrouter/vendor/a"), DecisionModelSelection::Global],
             true,
@@ -300,7 +300,7 @@ async fn decide_returns_answers_records_a_public_event_and_reports_cost() {
             ],
             true,
         );
-        let function = decide::Decide::new(access.clone());
+        let function = crate::agent_functions::Decide::new(access.clone());
 
         let value = run(
             &function,
@@ -351,7 +351,7 @@ async fn decide_returns_answers_records_a_public_event_and_reports_cost() {
 async fn decide_defaults_to_the_first_model_and_rejects_models_outside_the_policy() {
     let endpoint = fake_endpoint("200 OK", response_body(0.0)).await;
     with_context(async |context| {
-        let function = decide::Decide::new(access(
+        let function = crate::agent_functions::Decide::new(access(
             Some(&endpoint),
             &[fixed("openrouter/vendor/a")],
             true,
@@ -374,7 +374,7 @@ async fn decide_defaults_to_the_first_model_and_rejects_models_outside_the_polic
             error.message
         );
 
-        let ambiguous = decide::Decide::new(access(
+        let ambiguous = crate::agent_functions::Decide::new(access(
             Some(&endpoint),
             &[fixed("openrouter/vendor/a"), fixed("openrouter/vendor/b")],
             false,
@@ -386,7 +386,7 @@ async fn decide_defaults_to_the_first_model_and_rejects_models_outside_the_polic
             error.message
         );
 
-        let with_global = decide::Decide::new(access(
+        let with_global = crate::agent_functions::Decide::new(access(
             Some(&endpoint),
             &[
                 DecisionModelSelection::Global,
@@ -424,7 +424,7 @@ async fn failed_calls_raise_and_are_recorded() {
     )
     .await;
     with_context(async |context| {
-        let function = decide::Decide::new(access(
+        let function = crate::agent_functions::Decide::new(access(
             Some(&endpoint),
             &[fixed("openrouter/vendor/a")],
             true,
@@ -436,7 +436,11 @@ async fn failed_calls_raise_and_are_recorded() {
         assert_eq!(calls.len(), 1);
         assert!(matches!(&calls[0].response, Err(message) if message.contains("boom")));
 
-        let unavailable = decide::Decide::new(access(None, &[fixed("openrouter/vendor/a")], true));
+        let unavailable = crate::agent_functions::Decide::new(access(
+            None,
+            &[fixed("openrouter/vendor/a")],
+            true,
+        ));
         let error = run(&unavailable, context, arguments(None))
             .await
             .unwrap_err();
@@ -521,7 +525,7 @@ async fn calls_beyond_the_concurrency_limit_queue_until_a_slot_frees() {
 async fn cancelled_calls_stop_without_recording() {
     let endpoint = fake_endpoint("200 OK", response_body(0.0)).await;
     with_context(async |context| {
-        let function = decide::Decide::new(access(
+        let function = crate::agent_functions::Decide::new(access(
             Some(&endpoint),
             &[fixed("openrouter/vendor/a")],
             true,
@@ -541,8 +545,8 @@ async fn cancelled_calls_stop_without_recording() {
 #[test]
 fn stubs_declare_dict_results_and_decide_is_async() {
     let access = access(None, &[], true);
-    let decide = decide::Decide::new(access.clone());
-    let list = list_decision_models::ListDecisionModels::new(access);
+    let decide = crate::agent_functions::Decide::new(access.clone());
+    let list = crate::agent_functions::ListDecisionModels::new(access);
     assert!(decide.is_async());
     assert!(!list.is_async());
 
@@ -596,7 +600,7 @@ async fn bundle_installs_help_only_functions_and_validates_its_configuration() {
     let installed: Vec<_> = components
         .codemode_functions
         .iter()
-        .map(|entry| (entry.function.definition().name, entry.listing))
+        .map(|function| (function.definition().name, function.listing()))
         .collect();
     assert_eq!(
         installed,

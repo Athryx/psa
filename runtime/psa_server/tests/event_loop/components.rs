@@ -535,6 +535,36 @@ async fn parallel_wait_then_create_receives_child_completion_and_keeps_agents_ad
         .unwrap();
     assert!(child_page.events.iter().any(|event| matches!(&event.event.kind,
         EventType::Message(message) if message.message_type == MessageType::Subagent && message.source.as_ref().map(|source| source.sender) == Some(parent.id) && text(&message.content).contains("Run a second task"))));
+    // Each sending call records the delivery under its tool call, with the
+    // request ID the child's received message carries.
+    let received: Vec<_> = child_page
+        .events
+        .iter()
+        .filter_map(|event| match &event.event.kind {
+            EventType::Message(message) if message.message_type == MessageType::Subagent => message
+                .source
+                .as_ref()
+                .map(|source| source.request_id.clone()),
+            _ => None,
+        })
+        .collect();
+    for call_id in ["create-child", "send-again"] {
+        let delivered = parent_page
+            .events
+            .iter()
+            .find_map(|event| match &event.event.kind {
+                EventType::MessageDelivered(delivered)
+                    if delivered.tool_call_id.as_deref() == Some(call_id) =>
+                {
+                    Some(delivered)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no delivery recorded for {call_id}"));
+        assert_eq!(delivered.function_call_id, None);
+        assert_eq!(delivered.link.recipient, child.id);
+        assert!(received.contains(&delivered.link.request_id));
+    }
     for _ in 0..3 {
         tokio::time::timeout(Duration::from_secs(5), harness.requests.recv())
             .await

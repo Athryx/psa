@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 const RESET_MESSAGE: &str =
     "Python REPL reset. Earlier codemode outputs remain available through prior_results.";
 
-fn tools(engine: &Arc<MontyEngine>) -> Vec<Box<dyn crate::tools::DynTool>> {
+fn tools(engine: &Arc<MontyEngine>) -> Vec<Box<dyn crate::tools::Tool>> {
     vec![
         Box::new(CodeMode::new(engine.clone())),
         Box::new(ResetCodeMode::new(engine.clone())),
@@ -158,7 +158,7 @@ async fn reset_validation_precancellation_and_missing_worker_preserve_active_che
     ));
     let reset = ResetCodeMode::new(engine.clone());
     assert_eq!(reset.execution_mode(), ExecutionMode::Sequential);
-    let definition = reset.tool_definition();
+    let definition = reset.definition();
     assert_eq!(definition.name, "reset_codemode");
     let schema = definition.parameters.as_value();
     assert_eq!(schema["type"], "object");

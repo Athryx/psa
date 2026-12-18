@@ -169,6 +169,10 @@ impl RuntimeHandle {
         }
     }
 
+    pub(crate) fn database(&self) -> &Database {
+        &self.database
+    }
+
     pub(crate) fn client_queries(&self) -> &ClientQueriesHandle {
         &self.queries
     }

@@ -28,6 +28,7 @@ pub(super) fn event_kind(event: &EventType) -> &'static str {
         EventType::Command(_) => "command",
         EventType::DecisionCall(_) => "decision_call",
         EventType::FunctionCall(_) => "function_call",
+        EventType::MessageDelivered(_) => "message_delivered",
         EventType::Result(_) => "result",
         // Stable on-disk tags from migration 0001; the payload tables were renamed.
         EventType::InferenceResultStart(_) => "inference_start",
@@ -253,32 +254,7 @@ pub(super) async fn insert_payload(
             .await?;
         }
         EventType::ToolDefinition(value) => {
-            let tool_id = match value.id {
-                ToolId::Read => "read",
-                ToolId::Edit => "edit",
-                ToolId::Write => "write",
-                ToolId::Bash => "bash",
-                ToolId::InteractBash => "interact_bash",
-                ToolId::CloseBash => "close_bash",
-                ToolId::SetGoal => "set_goal",
-                ToolId::SetGoalStatus => "set_goal_status",
-                ToolId::CreateAgent => "create_agent",
-                ToolId::SendMessage => "send_message",
-                ToolId::WaitMessage => "wait_message",
-                ToolId::ListAgents => "list_agents",
-                ToolId::AskQuestion => "ask_question",
-                ToolId::RecordResult => "record_result",
-                ToolId::CodeMode => "codemode",
-                ToolId::ResetCodeMode => "reset_codemode",
-                ToolId::ExportTrace => "export_trace",
-                ToolId::ListSessions => "list_sessions",
-                ToolId::WebSearch => "web_search",
-                ToolId::WebExtract => "web_extract",
-                ToolId::PostMessage => "post_message",
-                ToolId::Ls => "ls",
-                ToolId::Grep => "grep",
-                ToolId::Find => "find",
-            };
+            let tool_id = value.id.as_str();
             let def = &value.definition;
             let parameters = serialize_json(&def.parameters)?;
 
@@ -386,6 +362,16 @@ pub(super) async fn insert_payload(
             let value = serialize_json(value)?;
             sqlx::query!(
                 "INSERT INTO event_function_call (event_pk,value) VALUES (?,?)",
+                pk,
+                value
+            )
+            .execute(&mut *conn)
+            .await?;
+        }
+        EventType::MessageDelivered(value) => {
+            let value = serialize_json(value)?;
+            sqlx::query!(
+                "INSERT INTO event_message_delivered (event_pk,value) VALUES (?,?)",
                 pk,
                 value
             )
@@ -593,33 +579,7 @@ pub(super) async fn load_payloads(
     load!(
         "SELECT p.event_pk, p.tool_id, p.name, p.description, p.parameters, p.strict FROM event_tool_definition p JOIN events e ON e.event_pk=p.event_pk WHERE e.agent_id=? AND e.event_seq BETWEEN ? AND ?",
         |r| EventType::ToolDefinition(ToolDefinition {
-            id: match r.tool_id.as_str() {
-                "read" => ToolId::Read,
-                "edit" => ToolId::Edit,
-                "write" => ToolId::Write,
-                "bash" => ToolId::Bash,
-                "interact_bash" => ToolId::InteractBash,
-                "close_bash" => ToolId::CloseBash,
-                "set_goal" => ToolId::SetGoal,
-                "set_goal_status" => ToolId::SetGoalStatus,
-                "create_agent" => ToolId::CreateAgent,
-                "send_message" => ToolId::SendMessage,
-                "wait_message" => ToolId::WaitMessage,
-                "list_agents" => ToolId::ListAgents,
-                "ask_question" => ToolId::AskQuestion,
-                "record_result" => ToolId::RecordResult,
-                "codemode" => ToolId::CodeMode,
-                "reset_codemode" => ToolId::ResetCodeMode,
-                "export_trace" => ToolId::ExportTrace,
-                "list_sessions" => ToolId::ListSessions,
-                "web_search" => ToolId::WebSearch,
-                "web_extract" => ToolId::WebExtract,
-                "post_message" => ToolId::PostMessage,
-                "ls" => ToolId::Ls,
-                "grep" => ToolId::Grep,
-                "find" => ToolId::Find,
-                s => return Err(invalid(s)),
-            },
+            id: ToolId::parse(&r.tool_id).ok_or_else(|| invalid(&r.tool_id))?,
             definition: api::ToolDefinition {
                 name: r.name,
                 description: r.description,
@@ -686,6 +646,10 @@ pub(super) async fn load_payloads(
     load!(
         "SELECT p.event_pk, p.value FROM event_function_call p JOIN events e ON e.event_pk=p.event_pk WHERE e.agent_id=? AND e.event_seq BETWEEN ? AND ?",
         |r| EventType::FunctionCall(parse_json(&r.value)?)
+    );
+    load!(
+        "SELECT p.event_pk, p.value FROM event_message_delivered p JOIN events e ON e.event_pk=p.event_pk WHERE e.agent_id=? AND e.event_seq BETWEEN ? AND ?",
+        |r| EventType::MessageDelivered(parse_json(&r.value)?)
     );
     load!(
         "SELECT p.event_pk, p.error, p.message FROM event_log p JOIN events e ON e.event_pk=p.event_pk WHERE e.agent_id=? AND e.event_seq BETWEEN ? AND ?",

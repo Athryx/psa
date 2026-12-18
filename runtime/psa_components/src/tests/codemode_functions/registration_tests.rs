@@ -73,7 +73,7 @@ async fn registry_follows_bundle_installation_and_cleanup() {
     let names: Vec<_> = components
         .codemode_functions
         .iter()
-        .map(|f| f.function.definition().name)
+        .map(|f| f.definition().name)
         .collect();
     assert_eq!(
         names,
@@ -110,7 +110,7 @@ async fn writable_files_and_interactive_question_are_installed() {
     let names: Vec<_> = components
         .codemode_functions
         .iter()
-        .map(|f| f.function.definition().name)
+        .map(|f| f.definition().name)
         .collect();
     assert_eq!(names, ["read", "edit", "write", "ask_question"]);
     components.cleanup().await.unwrap();

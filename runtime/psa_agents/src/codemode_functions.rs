@@ -13,21 +13,14 @@ use psa_codemode::{
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use llm_api::api::{ContentBlock, ToolSchema};
+use llm_api::api::{ContentBlock, ToolDefinition};
 use serde_json::Value;
 
 use crate::{
     agent_context::AgentContext,
     cancellation::Cancellation,
-    tools::{CodeModeResultType, DynTool, Tool, ToolOutput},
+    tools::{CodeModeResultType, Tool, ToolId, ToolOutput},
 };
-
-#[derive(Debug, Clone)]
-pub struct CodeModeFunctionDefinition {
-    pub name: String,
-    pub description: String,
-    pub parameters: ToolSchema,
-}
 
 pub type CodeModeFunctionResult = Result<Value, CodeModeError>;
 
@@ -79,8 +72,16 @@ macro_rules! typed_codemode_execute {
 
 pub use crate::typed_codemode_execute;
 
+/// A function scripts call from the CodeMode REPL.
+///
+/// Most functions are [`AgentFunction`](crate::agent_functions::AgentFunction)s
+/// with [`CodeModeSurface`](crate::agent_functions::CodeModeSurface); implement
+/// this trait directly only for what an agent function cannot express.
 pub trait CodeModeFunction: Send + Sync + 'static {
-    fn definition(&self) -> CodeModeFunctionDefinition;
+    /// The function's identity, shared with its other surfaces.
+    fn id(&self) -> ToolId;
+    /// Name, description and parameter schema; `strict` is ignored.
+    fn definition(&self) -> ToolDefinition;
     fn cancellation_timeout(&self) -> Duration;
     fn execute<'a>(
         &'a self,
@@ -106,13 +107,14 @@ pub trait CodeModeFunction: Send + Sync + 'static {
     }
 
     /// The class this function returns instead of text, if any.
-    fn result_type(&self) -> Option<CodeModeResultType> {
+    fn codemode_result_type(&self) -> Option<CodeModeResultType> {
         None
     }
 
-    /// The model-facing tool this function adapts, if any.
-    fn tool_id(&self) -> Option<psa::api::ToolId> {
-        None
+    /// Where the model learns the function's signature. Set at registration:
+    /// `Installer::add_help_only_codemode_function` wraps the function.
+    fn listing(&self) -> CodeModeListing {
+        CodeModeListing::SystemPrompt
     }
 
     /// How the CodeMode engine sees and calls this function.
@@ -131,7 +133,7 @@ pub trait CodeModeFunction: Send + Sync + 'static {
     /// including the fields of its result class.
     fn python_stub(&self) -> PythonStub {
         let definition = self.definition();
-        let result_type = self.result_type();
+        let result_type = self.codemode_result_type();
         let returns = result_type
             .as_ref()
             .map_or(self.return_annotation(), |result| &result.name);
@@ -161,34 +163,77 @@ pub enum CodeModeListing {
     HelpOnly,
 }
 
-/// An installed function together with how it is documented to the model.
-pub struct CodeModeEntry {
-    pub function: Box<dyn CodeModeFunction>,
-    pub listing: CodeModeListing,
+/// Installed CodeMode functions, shared between a worker and its invocations.
+pub type CodeModeFunctions = std::sync::Arc<[Box<dyn CodeModeFunction>]>;
+
+/// A function registered with [`CodeModeListing::HelpOnly`].
+pub(crate) struct HelpOnly(pub(crate) Box<dyn CodeModeFunction>);
+
+impl CodeModeFunction for HelpOnly {
+    fn id(&self) -> ToolId {
+        self.0.id()
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        self.0.definition()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        self.0.cancellation_timeout()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        arguments: Value,
+        context: &'a mut AgentContext<'_>,
+        cancellation: Cancellation,
+    ) -> BoxFuture<'a, CodeModeFunctionResult> {
+        self.0.execute(arguments, context, cancellation)
+    }
+
+    fn is_async(&self) -> bool {
+        self.0.is_async()
+    }
+
+    fn positional_field(&self) -> Option<&'static str> {
+        self.0.positional_field()
+    }
+
+    fn return_annotation(&self) -> &'static str {
+        self.0.return_annotation()
+    }
+
+    fn codemode_result_type(&self) -> Option<CodeModeResultType> {
+        self.0.codemode_result_type()
+    }
+
+    fn listing(&self) -> CodeModeListing {
+        CodeModeListing::HelpOnly
+    }
 }
 
 /// Exposes a model-facing tool to CodeMode under its own name and schema.
 /// A distinct registration from the tool itself; both may share bundle state.
-pub struct ToolFunction(Box<dyn DynTool>);
+/// For tools that are not agent functions, such as `read`.
+pub struct ToolFunction(Box<dyn Tool>);
 
 impl ToolFunction {
-    pub fn new(tool: impl Tool + 'static) -> Self {
+    pub fn new(tool: impl Tool) -> Self {
         Self(Box::new(tool))
     }
 
-    pub fn from_dyn(tool: Box<dyn DynTool>) -> Self {
+    pub fn from_dyn(tool: Box<dyn Tool>) -> Self {
         Self(tool)
     }
 }
 
 impl CodeModeFunction for ToolFunction {
-    fn definition(&self) -> CodeModeFunctionDefinition {
-        let definition = self.0.tool_definition();
-        CodeModeFunctionDefinition {
-            name: definition.name,
-            description: definition.description,
-            parameters: definition.parameters,
-        }
+    fn id(&self) -> ToolId {
+        self.0.id()
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        self.0.definition()
     }
 
     fn cancellation_timeout(&self) -> Duration {
@@ -210,12 +255,8 @@ impl CodeModeFunction for ToolFunction {
         true
     }
 
-    fn result_type(&self) -> Option<CodeModeResultType> {
+    fn codemode_result_type(&self) -> Option<CodeModeResultType> {
         self.0.codemode_result_type()
-    }
-
-    fn tool_id(&self) -> Option<psa::api::ToolId> {
-        Some(self.0.id())
     }
 }
 
@@ -252,18 +293,12 @@ fn adapt_tool_output(output: ToolOutput) -> CodeModeFunctionResult {
     }
 }
 
-/// Test fixture: a registry with every function listed in the system prompt.
+/// Test fixture: a registry of `functions` as given.
 #[cfg(any(test, feature = "testing"))]
 pub fn listed_entries(
     functions: impl IntoIterator<Item = Box<dyn CodeModeFunction>>,
-) -> std::sync::Arc<[CodeModeEntry]> {
-    functions
-        .into_iter()
-        .map(|function| CodeModeEntry {
-            function,
-            listing: CodeModeListing::SystemPrompt,
-        })
-        .collect()
+) -> CodeModeFunctions {
+    functions.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -277,7 +312,7 @@ mod tests {
         let function = ToolFunction::new(test_tool());
         let definition = function.definition();
         let tool = test_tool();
-        let tool_definition = Tool::tool_definition(&tool);
+        let tool_definition = Tool::definition(&tool);
         assert_eq!(definition.name, tool_definition.name);
         assert_eq!(definition.description, tool_definition.description);
         assert_eq!(definition.parameters, tool_definition.parameters);

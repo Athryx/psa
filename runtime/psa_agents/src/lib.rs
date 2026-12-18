@@ -10,6 +10,7 @@ pub use psa::api::{AgentDefinition, AgentDefinitionId, AgentId, AgentState};
 pub use psa_store::{Agent, NewAgent};
 
 pub mod agent_context;
+pub mod agent_functions;
 pub mod agent_manager;
 pub mod agent_projection;
 pub mod bash_functions;
@@ -67,4 +68,6 @@ pub enum AgentError {
     BundleCleanup(#[from] crate::bundles::CleanupErrors),
     #[error("agent worker supervisor is unavailable")]
     SupervisorUnavailable,
+    #[error("{0}")]
+    InvalidEvents(String),
 }

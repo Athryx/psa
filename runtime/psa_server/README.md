@@ -612,9 +612,16 @@ than forwarding an unfinished native tool call to the provider.
 
 ## Tools, hooks, and session operations
 
-Tools and hooks borrow `agents::agent_context::AgentContext` for each invocation.
-It exposes `agent()`, `session()`, the pinned `definition()`, agent-runtime
-`tools()`, `projection()`, the iteration's `probe()`, and `runtime()`.
+Tools, CodeMode functions, bash functions, and hooks get
+`agents::agent_context::AgentContext` for each invocation.
+It exposes `agent()`, `session()`, the pinned `definition()`, the current
+`model_config()`, agent-runtime `tools()`, the iteration's `probe()`, and
+`runtime()`. Hooks see the worker's state. Other calls see a snapshot of the
+agent, session, and model from when they started, updated only by their own
+saves and `refresh()`; they load transcript events explicitly when they need
+them. Bash functions load their snapshot from the database without replaying
+the transcript, save through the runtime, cannot save status changes, and
+describe where they ran with `bash_call()`.
 `probe()` returns a `Result`: lifecycle hooks run even with an offline probe, and accessing it then returns `ProbeError::Disconnected`. Each session-update
 hook sees the snapshot for that update. Trace methods mirror the database queries
 with the current agent ID filled in: `load_events`, `load_all_events`, `load_context_window`,

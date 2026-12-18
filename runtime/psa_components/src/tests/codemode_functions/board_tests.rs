@@ -1,8 +1,8 @@
 //! The board read cursor is staged by nested CodeMode function calls and saved
 //! with the enclosing tool call's result.
 
-use super::new_board_messages::NewBoardMessages;
 use super::*;
+use crate::agent_functions::NewBoardMessages;
 use crate::{prompts, tools::Tool};
 use llm_api::api::ToolDefinition;
 use psa_agents::{
@@ -10,7 +10,7 @@ use psa_agents::{
     agent_context::AgentContext,
     agent_manager::testing::{Fixture, append_tool_call, finish, load_tool_result},
     cancellation::Cancellation,
-    tools::{DynTool, ToolOutput, typed_tool_execute},
+    tools::{ToolOutput, typed_tool_execute},
 };
 use psa_store::{NewBoardPost, PrivateEvent, PrivateEventKind};
 use schemars::JsonSchema;
@@ -61,7 +61,7 @@ impl Tool for BoardReader {
         psa::api::ToolId::CodeMode
     }
 
-    fn tool_definition(&self) -> ToolDefinition {
+    fn definition(&self) -> ToolDefinition {
         ToolDefinition::for_type::<ReaderArgs>("board_reader", "Reads the board.", Some(false))
     }
 
@@ -101,7 +101,7 @@ async fn saved_cursor(fixture: &Fixture, agent: psa::api::AgentId) -> Option<Pri
 async fn cursor_advances_within_a_call_and_is_saved_with_its_result() {
     let fixture = Fixture::new().await;
     let mut state = fixture
-        .state(vec![Box::new(BoardReader) as Box<dyn DynTool>], &[])
+        .state(vec![Box::new(BoardReader) as Box<dyn Tool>], &[])
         .await;
     let (session, reader) = (state.session().id, state.agent().id);
     let mut cursor = fixture.database.write().await.unwrap();

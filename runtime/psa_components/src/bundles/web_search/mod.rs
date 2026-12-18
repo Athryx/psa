@@ -4,7 +4,6 @@
 pub mod tavily;
 
 use super::{Bundle, CleanupError, InstallError, Installer};
-use crate::codemode_functions::ToolFunction;
 use crate::secrets::SecretStore;
 use crate::tools::{WebExtract, WebSearch};
 use psa::api::WebSearchBackend;
@@ -44,8 +43,8 @@ impl Bundle for WebSearchBundle {
     ) -> Result<(), InstallError> {
         installer.add_tool(WebSearch::new(self.tavily.clone()))?;
         installer.add_tool(WebExtract::new(self.tavily.clone()))?;
-        installer.add_codemode_function(ToolFunction::new(WebSearch::new(self.tavily.clone())))?;
-        installer.add_codemode_function(ToolFunction::new(WebExtract::new(self.tavily.clone())))?;
+        installer.add_codemode_function(WebSearch::new(self.tavily.clone()))?;
+        installer.add_codemode_function(WebExtract::new(self.tavily.clone()))?;
         Ok(())
     }
 

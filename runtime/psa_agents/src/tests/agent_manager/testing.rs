@@ -12,7 +12,7 @@ use crate::{
     publication::{Publication, status_event},
     supervisor::Runtime,
     test_support as support,
-    tools::DynTool,
+    tools::Tool,
 };
 use llm_api::api::{self, Outcome};
 use psa::api::events::*;
@@ -66,7 +66,7 @@ impl Fixture {
 
     pub async fn state(
         &self,
-        tools: Vec<Box<dyn DynTool>>,
+        tools: Vec<Box<dyn Tool>>,
         calls: &[(&str, &str, serde_json::Value)],
     ) -> AgentManagerState {
         let mut cursor = self.database.write().await.unwrap();
@@ -114,7 +114,7 @@ impl Fixture {
             events.push(NewEvent::new(EventType::ToolDefinition(
                 psa::api::events::ToolDefinition {
                     id: tool.id(),
-                    definition: tool.tool_definition(),
+                    definition: tool.definition(),
                 },
             )));
         }

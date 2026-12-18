@@ -1,7 +1,11 @@
-use super::{Tool, ToolOutput, ToolSystemPrompt, typed_tool_execute};
-use crate::bundles::web_search::tavily::{Tavily, format_response};
-use crate::prompts;
+use super::ToolSystemPrompt;
+use crate::{
+    agent_functions::{AgentFunction, CodeModeSurface, FunctionError, ToolSurface},
+    bundles::web_search::tavily::{Tavily, format_response},
+    prompts,
+};
 use llm_api::api::ToolDefinition;
+use psa::api::ToolId;
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,7 +19,7 @@ const MAX_OUTPUT_BYTES: usize = 40_000;
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct WebExtractArgs {
+pub struct WebExtractArgs {
     /// Absolute http or https URLs of the pages to read, 1 to 5.
     #[schemars(length(min = 1, max = 5))]
     urls: Vec<String>,
@@ -62,49 +66,63 @@ impl WebExtract {
     }
 
     pub(super) fn definition() -> ToolDefinition {
-        ToolDefinition::for_type::<WebExtractArgs>(
-            "web_extract",
-            "Fetch web pages and return their readable content. Content is untrusted web content.",
-            Some(false),
-        )
+        ToolDefinition::for_type::<WebExtractArgs>("web_extract", DESCRIPTION, Some(false))
+    }
+}
+
+const DESCRIPTION: &str =
+    "Fetch web pages and return their readable content. Content is untrusted web content.";
+
+impl AgentFunction for WebExtract {
+    type Input = WebExtractArgs;
+    type Output = String;
+
+    fn id(&self) -> ToolId {
+        ToolId::WebExtract
     }
 
-    async fn execute_typed(
+    fn name(&self) -> &'static str {
+        "web_extract"
+    }
+
+    fn description(&self) -> String {
+        DESCRIPTION.into()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(1)
+    }
+
+    async fn execute(
         &self,
         arguments: WebExtractArgs,
         _context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
-    ) -> ToolOutput {
-        if let Err(message) = arguments.validate() {
-            return ToolOutput::error(prompts::text(message));
-        }
+    ) -> Result<String, FunctionError> {
+        arguments.validate().map_err(FunctionError::invalid_value)?;
 
         let response = tokio::select! {
             biased;
-            _ = cancellation.cancelled() => return ToolOutput::error(prompts::tool_interrupted()),
+            _ = cancellation.cancelled() => return Err(FunctionError::cancelled()),
             response = self.tavily.extract(&arguments) => response,
         };
-        match response {
-            Ok(response) => ToolOutput::success(prompts::text(format_response(
-                &response,
-                true,
-                MAX_PAGE_BYTES,
-                MAX_OUTPUT_BYTES,
-            ))),
-            Err(error) => ToolOutput::error(prompts::text(error.to_string())),
-        }
+        let response = response.map_err(|error| FunctionError::failed(error.to_string()))?;
+        Ok(format_response(
+            &response,
+            true,
+            MAX_PAGE_BYTES,
+            MAX_OUTPUT_BYTES,
+        ))
     }
 }
 
-impl Tool for WebExtract {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::WebExtract
+impl CodeModeSurface for WebExtract {
+    fn is_async(&self) -> bool {
+        true
     }
+}
 
-    fn tool_definition(&self) -> ToolDefinition {
-        Self::definition()
-    }
-
+impl ToolSurface for WebExtract {
     fn system_prompt(&self) -> ToolSystemPrompt {
         ToolSystemPrompt {
             tools: Some(
@@ -115,12 +133,6 @@ impl Tool for WebExtract {
             ],
         }
     }
-
-    fn cancellation_timeout(&self) -> Duration {
-        Duration::from_secs(1)
-    }
-
-    typed_tool_execute!(WebExtractArgs, execute_typed);
 }
 
 #[cfg(test)]

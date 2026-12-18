@@ -1,5 +1,4 @@
 use super::{Bundle, CleanupError, InstallError, Installer};
-use crate::codemode_functions::ToolFunction;
 use crate::tools::AskQuestion;
 use psa_agents::Agent;
 use psa_store::Session;
@@ -30,7 +29,7 @@ impl Bundle for AskQuestionBundle {
             return Ok(());
         }
         installer.add_tool(AskQuestion)?;
-        installer.add_codemode_function(ToolFunction::new(AskQuestion))?;
+        installer.add_codemode_function(AskQuestion)?;
         Ok(())
     }
 

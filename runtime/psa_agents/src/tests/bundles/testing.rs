@@ -193,7 +193,7 @@ impl Tool for SharedTool {
         self.id
     }
 
-    fn tool_definition(&self) -> ToolDefinition {
+    fn definition(&self) -> ToolDefinition {
         ToolDefinition::for_type::<SharedArgs>(&self.name, "Bundle test state", Some(true))
     }
 

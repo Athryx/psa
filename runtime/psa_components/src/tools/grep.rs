@@ -1,13 +1,14 @@
 //! Pi-compatible content search using the probe's bundled ripgrep.
 use super::{
-    Tool, ToolOutput, ToolSystemPrompt, file_ops,
+    ToolSystemPrompt, file_ops,
     search_ops::{self, Flow, MAX_BYTES, PathKind},
-    typed_tool_execute,
 };
-use crate::prompts;
+use crate::{
+    agent_functions::{AgentFunction, CodeModeSurface, FunctionError, ToolSurface},
+    prompts,
+};
 use base64::Engine;
-use llm_api::api::ToolDefinition;
-use psa::api::probes::Command;
+use psa::api::{ToolId, probes::Command};
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use psa_shared::probe_transport::ProbeError;
 use schemars::JsonSchema;
@@ -21,7 +22,7 @@ const MAX_LINE_CHARS: usize = 500;
 #[derive(Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
-struct GrepArgs {
+pub struct GrepArgs {
     /// Search pattern (regex or literal string)
     pattern: String,
     /// Directory or file to search (default: current directory)
@@ -48,17 +49,33 @@ struct GrepArgs {
 
 pub struct Grep;
 
-impl Grep {
-    async fn execute_typed(
+impl AgentFunction for Grep {
+    type Input = GrepArgs;
+    type Output = String;
+
+    fn id(&self) -> ToolId {
+        ToolId::Grep
+    }
+
+    fn name(&self) -> &'static str {
+        "grep"
+    }
+
+    fn description(&self) -> String {
+        "Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to 100 matches or 50KB (whichever is hit first). Long lines are truncated to 500 chars.".into()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(5)
+    }
+
+    async fn execute(
         &self,
         arguments: GrepArgs,
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
-    ) -> ToolOutput {
-        let probe = match context.probe() {
-            Ok(probe) => probe,
-            Err(error) => return probe_error(&error),
-        };
+    ) -> Result<String, FunctionError> {
+        let probe = context.probe().map_err(|error| probe_error(&error))?;
         let cwd = context.session().working_directory.clone();
         let input = arguments.path.clone().unwrap_or_else(|| ".".into());
 
@@ -76,16 +93,25 @@ impl Grep {
         };
         let result = tokio::select! {
             biased;
-            _ = cancellation.cancelled() => return ToolOutput::error(prompts::tool_interrupted()),
-            result = search => result,
+            _ = cancellation.cancelled() => return Err(FunctionError::cancelled()),
+            result = search => result.map_err(|error| probe_error(&error))?,
         };
-        match result {
-            Ok(Ok(text)) => ToolOutput::success(prompts::text(text)),
-            Ok(Err(message)) => ToolOutput::error(prompts::text(
-                prompts::truncate_middle(&message, 4096).into_owned(),
-            )),
-            Err(error) => probe_error(&error),
+        result.map_err(|message| FunctionError::failed(prompts::truncate_middle(&message, 4096)))
+    }
+}
+
+impl ToolSurface for Grep {
+    fn system_prompt(&self) -> ToolSystemPrompt {
+        ToolSystemPrompt {
+            tools: Some("Search file contents for patterns (respects .gitignore)".into()),
+            rules: vec![],
         }
+    }
+}
+
+impl CodeModeSurface for Grep {
+    fn is_async(&self) -> bool {
+        true
     }
 }
 
@@ -366,37 +392,8 @@ fn parse_event(line: &[u8]) -> Option<RgLine> {
     })
 }
 
-fn probe_error(error: &ProbeError) -> ToolOutput {
-    ToolOutput::error(prompts::text(
-        prompts::truncate_middle(&error.to_string(), 4096).into_owned(),
-    ))
-}
-
-impl Tool for Grep {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::Grep
-    }
-
-    fn tool_definition(&self) -> ToolDefinition {
-        ToolDefinition::for_type::<GrepArgs>(
-            "grep",
-            "Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to 100 matches or 50KB (whichever is hit first). Long lines are truncated to 500 chars.",
-            Some(false),
-        )
-    }
-
-    fn system_prompt(&self) -> ToolSystemPrompt {
-        ToolSystemPrompt {
-            tools: Some("Search file contents for patterns (respects .gitignore)".into()),
-            rules: vec![],
-        }
-    }
-
-    fn cancellation_timeout(&self) -> Duration {
-        Duration::from_secs(5)
-    }
-
-    typed_tool_execute!(GrepArgs, execute_typed);
+fn probe_error(error: &ProbeError) -> FunctionError {
+    FunctionError::failed(prompts::truncate_middle(&error.to_string(), 4096))
 }
 
 #[cfg(test)]

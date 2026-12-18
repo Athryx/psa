@@ -209,6 +209,8 @@ pub struct Transcript {
     pub has_older: bool,
     retired_pending: Arc<HashSet<PendingEventId>>,
     tool_results: Arc<HashMap<(AgentId, String), Arc<BTreeMap<RowId, RowPayload>>>>,
+    /// `FunctionCall` and `MessageDelivered` rows, by the tool call they ran under.
+    call_activity: Arc<HashMap<(AgentId, String), Arc<BTreeMap<RowId, RowPayload>>>>,
     display_index: [Arc<Vec<RowId>>; DISPLAY_CATEGORIES],
     human_messages: Arc<Vec<RowId>>,
     /// Human messages and commands together.
@@ -236,6 +238,7 @@ impl Transcript {
             has_older: false,
             retired_pending: Arc::default(),
             tool_results: Arc::default(),
+            call_activity: Arc::default(),
             display_index: Default::default(),
             human_messages: Arc::default(),
             user_inputs: Arc::default(),
@@ -609,26 +612,49 @@ impl Transcript {
         rows
     }
 
+    /// Index a row that belongs to a tool call: its result, or a function
+    /// call or delivery that ran under it.
     fn index_tool_result(&mut self, payload: RowPayload) {
-        if let EventType::ToolResult(result) = payload.kind() {
-            let key = (payload.agent_id(), result.call_id.clone());
-            let entries = Arc::make_mut(&mut self.tool_results)
-                .entry(key)
-                .or_default();
-            Arc::make_mut(entries).insert(payload.id(), payload);
-        }
+        let Some((index, call_id)) = self.call_index_mut(payload.kind()) else {
+            return;
+        };
+        let key = (payload.agent_id(), call_id);
+        let entries = Arc::make_mut(index).entry(key).or_default();
+        Arc::make_mut(entries).insert(payload.id(), payload);
     }
 
     fn remove_tool_result(&mut self, payload: &RowPayload) {
-        if let EventType::ToolResult(result) = payload.kind() {
-            let key = (payload.agent_id(), result.call_id.clone());
-            let results = Arc::make_mut(&mut self.tool_results);
-            if let Some(entries) = results.get_mut(&key) {
-                Arc::make_mut(entries).remove(&payload.id());
-                if entries.is_empty() {
-                    results.remove(&key);
-                }
+        let Some((index, call_id)) = self.call_index_mut(payload.kind()) else {
+            return;
+        };
+        let key = (payload.agent_id(), call_id);
+        let index = Arc::make_mut(index);
+        if let Some(entries) = index.get_mut(&key) {
+            Arc::make_mut(entries).remove(&payload.id());
+            if entries.is_empty() {
+                index.remove(&key);
             }
+        }
+    }
+
+    /// The index a row belongs in, and the tool call it is keyed by.
+    #[allow(clippy::type_complexity)]
+    fn call_index_mut(
+        &mut self,
+        kind: &EventType,
+    ) -> Option<(
+        &mut Arc<HashMap<(AgentId, String), Arc<BTreeMap<RowId, RowPayload>>>>,
+        String,
+    )> {
+        match kind {
+            EventType::ToolResult(result) => Some((&mut self.tool_results, result.call_id.clone())),
+            EventType::FunctionCall(call) => {
+                Some((&mut self.call_activity, call.tool_call_id.clone()?))
+            }
+            EventType::MessageDelivered(delivered) => {
+                Some((&mut self.call_activity, delivered.tool_call_id.clone()?))
+            }
+            _ => None,
         }
     }
 
@@ -709,6 +735,29 @@ impl Transcript {
         self.tool_results
             .get(&(agent_id, call_id.to_owned()))
             .and_then(|entries| entries.last_key_value().map(|(_, payload)| payload.clone()))
+    }
+
+    /// What ran under the tool call `call_id`: its CodeMode or bash function
+    /// calls and the agent messages it delivered. Includes offscreen rows.
+    pub fn call_activity(&self, agent_id: AgentId, call_id: &str) -> crate::CallActivity {
+        let rows = self.call_activity.get(&(agent_id, call_id.to_owned()));
+        let mut activity = crate::CallActivity::build(
+            rows.into_iter()
+                .flat_map(|rows| rows.values())
+                .map(RowPayload::kind),
+        );
+        // Older transcripts kept the delivery on the tool result.
+        if let Some(result) = self.tool_result(agent_id, call_id)
+            && let EventType::ToolResult(result) = result.kind()
+            && let Some(delivery) = &result.delivery
+            && !activity
+                .deliveries
+                .iter()
+                .any(|link| link.request_id == delivery.request_id)
+        {
+            activity.deliveries.push(delivery.clone());
+        }
+        activity
     }
 
     pub fn row_count(&self) -> usize {

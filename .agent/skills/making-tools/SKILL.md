@@ -1,12 +1,13 @@
 ---
 name: making-tools
-description: Add or update native PSA agent tools using typed Serde arguments, llm_api schemas, existing AgentContext capabilities, shared prompt formatting, and the typed execution macro.
+description: Add or update native PSA agent tools, CodeMode functions and bash commands as AgentFunctions with typed inputs and outputs, using existing AgentContext capabilities, bundles and shared prompt formatting.
 ---
 
 # Making PSA tools
 
-Use this skill whenever adding or changing a native agent tool in this repository.
-Paths below are relative to the repository root.
+Use this skill whenever adding or changing a native agent tool, CodeMode function
+or bash command in this repository. Paths below are relative to the repository
+root.
 
 ## Capability boundary: stop instead of expanding the harness
 
@@ -25,102 +26,154 @@ those additions as separate work. Tool registration, argument types, tool-specif
 logic, prompt text, and tests are ordinary tool-authoring changes, not permission
 to introduce new general-purpose capabilities.
 
-## Files and required structure
+## Agent functions: one implementation, any surface
 
-- Each concrete tool goes in its OWN snake_case file under
-  `runtime/psa_components/src/tools/`, e.g. `read_file.rs`. Keep its argument struct,
-  concrete tool struct, inherent implementation, and `impl Tool` together.
-- Concrete components live in the `psa_components` crate: `bundles/`, `tools/`,
-  `hooks/`, `codemode_functions/`, and `bash_functions/` hold their implementations. The interfaces
-  they implement (`Tool`, `Hook`, `CommandHook`, `Bundle`, `CodeModeFunction`, `BashFunction`,
-  `Installer`, `ToolOutput`, `typed_tool_execute!`) and shared invocation
-  cancellation live in the `psa_agents` crate, which never names a concrete
-  component. Each `psa_components` module re-exports its `psa_agents`
-  counterpart, so `super::{Tool, ToolOutput, ...}` works inside it.
-- `psa_components/src/tools/mod.rs` only declares and re-exports concrete tools
-  and the static `tool_definition(ToolId)` inventory; it owns no dispatch.
-  The runtime stores installed tools as `Box<dyn DynTool>`, provided for every
-  `Tool` by a blanket impl. Do not add an enum of tools.
-- Use `tools/list_sessions.rs` and the Traces bundle as working references. `ToolId`
-  identifies tools; every tool is installed by a bundle. There is no standalone
-  tool configuration type, agent/defaults `tools` field, or tool config factory.
-  Follow bundle installation and existing definition dispatch; do not create a
-  second model-facing registry or execution path. CodeMode has an explicitly
-  separate, internal function registry: participating bundles install functions
-  with `installer.add_codemode_function(...)`, often using the existing tool
-  adapter and shared bundle handles. It is not an agent configuration list.
-- Adjacent tools run concurrently by default (`ExecutionMode::Parallel`). Override
-  `execution_mode()` with `Sequential` when an operation must be a barrier before
-  and after its invocation; Goal setters and CodeMode are working examples. Do not
-  depend on declaration-order results or on another parallel invocation's side effects.
-- Ordinary production concrete tools MUST use a typed argument struct and
-  `typed_tool_execute!`. The schema-configured `record_result` tool is the
-  deliberate dynamic-schema exception, using `ResultSchema` in `psa_components`
-  validation rather than a fixed Rust argument schema.
-- `Tool::id()` is required and returns the tool's stable `ToolId`. Do not handwrite JSON field extraction or a separate
-  JSON-valued implementation of `Tool::execute`.
+An agent can call a function three ways: as a model-facing **tool**, from
+**CodeMode** Python, or as a **bash command** in its bash sessions. Write it
+once as an `AgentFunction` (`psa_agents::agent_functions`, re-exported as
+`psa_components::agent_functions`) and opt in to each surface with a marker
+trait. Blanket impls turn it into a `Tool`, `CodeModeFunction` or
+`BashFunction`; the bundle registers the same value on each surface it offers.
 
-The pattern is:
+- `AgentFunction`: `Input` and `Output` types; `id() -> ToolId` (the same on
+  every surface); `name()` (snake_case; the command is the name with `-`);
+  `description()` (tool schema text, CodeMode docstring, the body of
+  `--help`); `summary()` (defaults to the description's first sentence; the
+  bash listing line); `cancellation_timeout()`; optional `parameters()` for a
+  schema that depends on configuration (`create_agent` narrows its choices to
+  the installed templates); and `async fn execute(input, &mut AgentContext,
+  Cancellation) -> Result<Output, FunctionError>`.
+- Markers: `ToolSurface` (`execution_mode`, `system_prompt`, `strict`),
+  `CodeModeSurface` (`is_async`, `positional_field`), `BashSurface`
+  (`command_name`). Implement only the ones the function is offered on;
+  adding a surface to an existing function is a product decision, not a
+  refactor.
+- `FunctionError { kind, message }`: the message is what the agent sees on
+  every surface. The kind chooses the form: `InvalidArguments` and
+  `InvalidValue` (TypeError/ValueError, exit 2), `Failed` (RuntimeError, exit
+  1), `Cancelled` (exit 130; `FunctionError::cancelled()` gives the standard
+  interrupted result). Use `invalid_value(msg)` for validation of parsed
+  arguments and `failed(msg)` for everything else.
+- Inputs: tools and CodeMode need `Deserialize + JsonSchema`; bash needs
+  `CommandInput`, implemented for every `clap::Args` type. One struct can
+  derive all three (`board_messages`); implement `CommandInput` by hand when
+  the command line differs, such as reading the message from stdin
+  (`post_message`, `decide`).
+- Outputs: `String` is text everywhere. `ResultClass<T>` gives CodeMode a
+  result object with T's fields whose `str()` is the text (the bash tools).
+  A `StructuredOutput` (`Serialize + JsonSchema`, `render_text`) gives text,
+  a typed CodeMode value and `--json`. Its `failure()`, or `ToolText { text,
+  error }` for tool-only functions, reports a failed operation that still
+  returns output: a tool error result, a non-zero exit, but no CodeMode
+  exception. Implement `IntoToolResult`, `IntoPython` or `CommandOutput` for
+  anything else.
+- Cancellation before the call and argument parsing are handled for you,
+  with the standard messages. Still select on `cancelled()` during long work.
+- Private events are staged with `context.stage_private_event`; each surface
+  saves them with its call's record. Messages a function delivers to other
+  agents are recorded with `context.record_delivery(link)` so clients can
+  link them; never put IDs in the model-facing text.
 
 ```rust
-use llm_api::api::ToolDefinition;
-use schemars::JsonSchema;
-use serde::Deserialize;
-use super::{Tool, ToolOutput, ToolSystemPrompt, typed_tool_execute};
+use crate::agent_functions::{AgentFunction, CodeModeSurface, FunctionError, ToolSurface};
+use psa::api::ToolId;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ExampleArgs {
+pub struct ExampleArgs {
     /// Absolute path, or a path relative to the session working directory.
     path: String,
 }
 
 pub struct Example;
 
-impl Example {
-    // Implement only the real execution behavior in an inherent async method:
-    // async fn execute_typed(
-    //     &self,
-    //     arguments: ExampleArgs,
-    //     context: &mut AgentContext<'_>,
-    //     cancellation: Cancellation,
-    // ) -> ToolOutput
+impl AgentFunction for Example {
+    type Input = ExampleArgs;
+    type Output = String;
+
+    fn id(&self) -> ToolId { ToolId::Example }
+    fn name(&self) -> &'static str { "example" }
+    fn description(&self) -> String { "Tool-specific description kept in this file.".into() }
+    fn cancellation_timeout(&self) -> Duration { Duration::from_secs(2) }
+
+    async fn execute(
+        &self,
+        arguments: ExampleArgs,
+        context: &mut AgentContext<'_>,
+        cancellation: Cancellation,
+    ) -> Result<String, FunctionError> {
+        // The real behavior only: arguments are parsed and the call was not
+        // cancelled before it started.
+    }
 }
 
-// Construct the unit struct directly: let tool = Example;
-// Tool/Hook traits have no required `new` constructor. Stateful components use
-// inherent constructors with explicit shared handles supplied by their bundle.
-// In impl Tool for Example:
-// - tool_definition directly returns ToolDefinition::for_type::<ExampleArgs>(
-//       "example", "Tool-specific description kept in this file.", Some(false),
-//   ). Use the argument type as the single source of the schema.
-// - system_prompt directly returns ToolSystemPrompt { tools, rules }, with
-//   tool-specific directions and rule strings kept in this file.
-// - cancellation_timeout directly returns the bounded cancellation grace period.
-// - generate the JSON-to-typed bridge with:
-//     typed_tool_execute!(ExampleArgs, execute_typed);
+impl ToolSurface for Example {}
+
+impl CodeModeSurface for Example {
+    fn is_async(&self) -> bool { true }
+}
 ```
 
-`tool_definition`, `system_prompt` (including directions/rules), and
-`cancellation_timeout` may be implemented directly in `impl Tool`. Do not add
-inherent helper methods solely to forward these trait methods. Only the actual
-typed execution method needs to be inherent so the macro can delegate to it.
-Extract other helpers only when they clarify meaningful logic or remove duplication.
+A type that implements more than one surface trait has several `definition()`
+and `system_prompt()` methods; call them as `Tool::definition(&x)` in tests.
 
-The macro implements ONLY the trait's `execute` method. It checks cancellation,
-decodes arguments with `llm_api::api::parse_tool_arguments`, formats errors through
-`prompts::tool_argument_error`, and delegates to the inherent typed method. Invalid
-inputs must not execute logic or cause side effects. Serde reports the first
-invalid field, including nested field/array paths; do not replace these errors
-with a generic success or dump the input payload into the response.
+### When to implement a low-level trait instead
+
+Implement `Tool`, `CodeModeFunction` or `BashFunction` directly only for what
+an agent function cannot express, and say why in a comment:
+
+- `read` returns images, which are not text; CodeMode reaches it through the
+  `ToolFunction` adapter.
+- `record_result` takes an argument schema configured at runtime.
+- CodeMode `help` and `prior_results` raise `NameError` and `IndexError`.
+
+`typed_tool_execute!` and `typed_codemode_execute!` generate `execute` for
+these, with the same cancellation check and argument errors as the blanket
+impls. A direct `BashFunction` uses `parse_command_line` and
+`render_command_result`.
+
+## Files and required structure
+
+- Each concrete tool or function goes in its OWN snake_case file:
+  `runtime/psa_components/src/tools/` for anything offered as a tool,
+  `agent_functions/` for functions offered only to CodeMode and bash,
+  and `codemode_functions/` or `bash_functions/` for single-surface and
+  low-level ones. Keep its argument struct, concrete struct and trait impls
+  together.
+- Concrete components live in the `psa_components` crate. The interfaces
+  they implement (`AgentFunction` and its markers, `Tool`, `Hook`,
+  `CommandHook`, `Bundle`, `CodeModeFunction`, `BashFunction`, `Installer`,
+  `ToolOutput`) and shared invocation cancellation live in the `psa_agents`
+  crate, which never names a concrete component. Each `psa_components` module
+  re-exports its `psa_agents` counterpart.
+- `psa_components/src/tools/mod.rs` only declares and re-exports concrete tools
+  and the static `tool_definition(ToolId)` inventory; it owns no dispatch.
+  The runtime stores installed tools as `Box<dyn Tool>`. Do not add an enum of
+  tools.
+- `ToolId` identifies a tool or function on every surface; add a variant for a
+  new one. Every tool and function is installed by a bundle. There is no
+  standalone tool configuration type, agent/defaults `tools` field, or tool
+  config factory. CodeMode and bash have their own registries: bundles add to
+  them with `installer.add_codemode_function(...)` (or
+  `add_help_only_codemode_function` for functions listed by name only) and
+  `installer.add_bash_function(...)`. IDs and names must be unique within a
+  surface.
+- Adjacent tools run concurrently by default (`ExecutionMode::Parallel`).
+  Return `Sequential` from `ToolSurface::execution_mode` when an operation must
+  be a barrier before and after its invocation; Goal setters and CodeMode are
+  working examples. Do not depend on declaration-order results or on another
+  parallel invocation's side effects.
+- Ordinary production functions MUST use a typed input. Invalid inputs must
+  not execute logic or cause side effects. Serde reports the first invalid
+  field, including nested field/array paths; do not replace these errors with a
+  generic success or dump the input payload into the response.
 
 ## Every tool requires a bundle
 
 Define a Rust bundle for every tool feature, even an unrelated single unit tool;
 the Traces bundle is a minimal working example. Related tools and hooks share
 an owner through their bundle. Tools cannot be configured individually. Keep
-each concrete tool in its own file; typed invocation arguments and the execution
-macro are unchanged.
+each concrete tool in its own file.
 
 - Put the bundle owner/assembly logic in `runtime/psa_components/src/bundles/<feature>.rs`.
   Register its `BundleConfig` in `psa` and construct it in
@@ -255,42 +308,39 @@ sessions, for work that should not enter context through a tool call. The
 agent pipes the output into `jq`, `sed`, files, and so on. These form a
 registry separate from tools and from CodeMode functions.
 
-- Implement `BashFunction` (re-exported in `psa_components::bash_functions`),
-  one command per file under `runtime/psa_components/src/bash_functions/`.
-  Install it with `installer.add_bash_function(MyCommand)` from the bundle
-  that owns the feature, unconditionally. Names are restricted to
-  `[A-Za-z0-9._-]`, may not start with `.`, and must be unique per agent.
+- Offer a function as a command by implementing `BashSurface` on its
+  `AgentFunction` and installing it with `installer.add_bash_function(...)`
+  from the bundle that owns the feature, unconditionally. Command names are
+  restricted to `[A-Za-z0-9._-]`, may not start with `.`, and must be unique
+  per agent.
 - Commands are exposed only when the agent's `Bash` bundle has
   `functions = true` (`{ Bash = { functions = true } }`), which calls
   `installer.expose_bash_functions()`. Otherwise installation drops every
   registered command, so bundles never need to know about the flag.
-- When a feature is offered both as CodeMode functions and as commands, put
-  the behaviour in the bundle's module with plain inputs (runtime, session
-  and agent IDs or snapshots) and typed results, and keep both surfaces as
-  thin wrappers that parse arguments, call it, and format the result. The
-  board (`bundles/messaging/board.rs`, also used by the `post_message` tool)
-  and decisions (`bundles/decision_models/calls.rs`) are the examples.
-- Use a typed `#[derive(clap::Args)]` struct and `typed_bash_execute!(Args,
-  Output, method)`. The method takes `(args, stdin: Option<Vec<u8>>,
-  &BashFunctionContext, Cancellation)` and returns `Result<Output,
-  CommandError>`. clap supplies `--help` and usage errors (exit 2).
-- `Output` decides the formats: `String` is text only, and `Json<T:
-  Serialize>` prints text by default and JSON with `--json`. Implement
-  `CommandOutput` for your own type to choose the text form.
-- `CommandError::new(msg).with_exit_code(n)` writes `msg` to stderr. Its
-  default exit code is 1.
-- Commands run outside the agent loop, in parallel with it. Use
-  `BashFunctionContext`: ids, working directory, `runtime()`, `probe()`,
-  `load_agent`/`load_session`, and `record_events`. Do not reach into worker
-  state. State that CodeMode stages with a tool result, such as the board read
-  cursor, is staged with `stage_private_event` and saved with the call's
-  `FunctionCall` event before the output returns; `load_latest_private_event`
-  sees both. Return promptly once the `Cancellation` fires (the caller
-  disconnected); `cancellation_timeout()` bounds the wait.
+- When a feature is offered both in CodeMode and as a command, make it one
+  agent function with both markers; the board (`agent_functions/board_messages.rs`)
+  and decisions (`agent_functions/decide.rs`) are the examples. Put shared
+  behaviour used by several functions in the bundle's module
+  (`bundles/messaging/board.rs`, `bundles/decision_models/calls.rs`).
+- clap supplies `--help` (summary, then the description, then the argument
+  docs) and usage errors (exit 2). A `StructuredOutput` adds `--json`; a
+  `String` output is text only.
+- Commands run outside the agent loop, in parallel with it, with the same
+  `AgentContext` as tools. Its snapshot is loaded from the database when the
+  command is called; `bash_call()` gives the bash session and working
+  directory, `tool_call_id()` the latest bash tool call on the session (the
+  one that started it, then each `interact_bash` or `close_bash` on it),
+  `function_call_id()` this call, and `probe()` may be unavailable.
+  `save_events` goes through the runtime and refuses status changes. Do not
+  reach into worker state. Staged private events, such as the board read
+  cursor, are saved with the call's `FunctionCall` event before the output
+  returns; `load_latest_private_event` sees them. Return promptly once the
+  `Cancellation` fires (the caller disconnected); `cancellation_timeout()`
+  bounds the wait.
 - With the flag set, the Bash bundle installs `psa-help` and the hook that
-  lists commands in the system prompt. A Bash session gets a command scope only when the agent has
-  commands besides `psa-help`. Every call is recorded as a `FunctionCall`
-  event linked to the Bash tool call that started the session.
+  lists commands in the system prompt. A Bash session gets a command scope
+  only when the agent has commands besides `psa-help`. Every call is recorded
+  as a `FunctionCall` event with its function ID and function call ID.
 - Test with `psa_agents::bash_functions::serve_probe_request` over
   `fake_probe::duplex()`, as `psa_agents/src/tests/bash_functions/tests.rs`
   and `psa_components/src/tests/bash_functions/tests.rs` do.
@@ -337,7 +387,10 @@ working example.
   required. Verify strict support rather than stripping constraints.
 - Static `tool_definition(ToolId)` returns `Option<ToolDefinition>`; it returns
   None for `RecordResult`, whose installed instance carries the exact configured
-  schema. Expose instance definitions rather than inventing a static fallback.
+  schema, and for IDs that are not tools. Expose instance definitions rather
+  than inventing a static fallback.
+- CodeMode stubs append "Not async; do not await." to the docstring of a
+  function whose `is_async` is false; do not repeat it in the description.
 - Use `ToolSchema::from(serde_json::Value)` only as a deliberate raw-schema escape
   hatch, not the normal tool-authoring pattern. Provider serialization and schema
   validation belong to `llm_api`, not individual tools.
@@ -364,7 +417,9 @@ to reach around their ownership or lifecycle rules.
 - `agent()`, `session()`, `definition()`: the invocation's snapshots. Session
   metadata includes the working directory, model, and probe identity. Definitions
   are pinned versions, not mutable global configuration.
-- `tools()`: available tool instances; `projection()`: current agent projection.
+- `model_config()`: the model of the agent's current context. `tools()`:
+  available tool instances. There is no projection; load transcript events
+  with the trace queries below when a tool needs them.
 - `probe() -> Result<&ProbeHandle, ProbeError>`: the invocation's remote connection;
   it can be unavailable. Do not silently fall back to the server's filesystem.
 - `runtime() -> &RuntimeHandle`: async session/agent facade described below.
@@ -378,24 +433,31 @@ to reach around their ownership or lifecycle rules.
   registration. Errors use `psa_agents::client_queries::ClientQueryError`; map them
   intentionally to tool/hook results. Query plumbing does not write transcript
   events or automatically change agent status. See `docs/CLIENT_QUERIES.md`.
-- Parallel invocations have stable agent/session/definition/projection snapshots.
-  `save_events` uses an actor mailbox to the worker's single persistence owner and
-  refreshes the saving invocation's agent/projection; it does not refresh peers.
-  Hooks retain their direct worker context. A dropped save waiter cannot retract
+- Tools, CodeMode functions and bash functions see a snapshot of the agent,
+  session, definition and model taken when the call started. `save_events`
+  uses an actor mailbox to the worker's single persistence owner and refreshes
+  the saving invocation's snapshot; it does not refresh peers. `refresh()`
+  brings a snapshot up to date. Hooks retain their direct worker context. A dropped save waiter cannot retract
   an already enqueued commit; do not bypass this path with direct database writes.
 - `save_events(&[NewEvent]).await`: persists and publishes auxiliary events and
-  updates the projection. `save_event_batch(&[EventBatchItem]).await` uses the
+  updates the snapshot. `save_event_batch(&[EventBatchItem]).await` uses the
   same worker-owned path for public events and server-private attachments; a
   private item must follow its public anchor in the same atomic batch. Only the
   public events are published and returned. The worker separately persists
-  returned `ToolOutput` as the tool result and atomically attaches its private
+  the tool's output as the tool result and atomically attaches its private
   events; do NOT duplicate that response as an auxiliary event.
-- `stage_private_event(PrivateEvent)` lets a nested invocation, such as a CodeMode
-  function, attach a private event to the enclosing tool call's result. Staged
-  events are shared with `child_invocation()` contexts, one per kind (the latest
+- `record_delivery(link)`: records a `MessageDelivered` event for an agent
+  message the call sent, with `tool_call_id()` and `function_call_id()`, so
+  clients link the call to the message in the recipient's transcript.
+- `tool_call_id()`: the tool call running, or that a CodeMode or bash function
+  runs under. `function_call_id()`: the CodeMode or bash function call, as
+  recorded in its `FunctionCall` event; `None` for a direct tool call.
+- `stage_private_event(PrivateEvent)` attaches a private event to the call's
+  record: a tool's result (a CodeMode function's goes on the enclosing
+  `codemode` call's result), or a bash command's `FunctionCall`. Staged events
+  are shared with `child_invocation()` contexts, one per kind (the latest
   replaces earlier ones), and `staged_private_event(kind)` reads one back. The
-  worker adds them to the tool's output only if the tool returns; a tool's own
-  event of the same kind wins. Hook contexts cannot stage.
+  worker saves them only if the tool returns. Hook contexts cannot stage.
   Durable `EventType::Result` completion artifacts are separate metadata excluded
   from model history, not ordinary tool responses. Never synthesize one merely
   because a run failed/cancelled, or duplicate a completion within a run.
@@ -445,14 +507,15 @@ unbounded output. Dropping a live call requests remote cancellation.
 - All IO must be async. Keep mutable long-lived state owned by the appropriate
   actor/task; tools only use capabilities exposed to them.
 - Use `Cancellation::is_cancelled()` and/or select on `cancelled()` during long
-  operations. The macro's initial check does not replace cooperative cancellation
-  within the actual logic. Do not detach uncancellable work. The grace timeout
-  is for cancellation cleanup, not a normal operation deadline.
-- Return `ToolOutput::success(content)` or `ToolOutput::error(content)`.
-  `prompts::text(...)` creates text content blocks. Ordinary validation, missing
-  paths, process failures, and probe errors should become useful model-facing
-  errors without leaking credentials or the complete argument payload.
-- `ToolOutput.error` does not change agent execution status. Use existing context
+  operations. The initial check before the call does not replace cooperative
+  cancellation within the actual logic. Do not detach uncancellable work. The
+  grace timeout is for cancellation cleanup, not a normal operation deadline.
+- Return the output, or a `FunctionError` whose message the agent can act on.
+  Ordinary validation, missing paths, process failures, and probe errors should
+  become useful errors without leaking credentials or the complete argument
+  payload. Low-level tools return `ToolOutput::success(content)` or
+  `ToolOutput::error(content)`, with `prompts::text(...)` for text blocks.
+- An error result does not change agent execution status. Use existing context
   events/facades for an intentional status/session change; do not mutate runtime
   state directly.
 
@@ -481,7 +544,9 @@ The typed argument error formatter already uses the shared middle truncation.
 
 ## Tests and finishing
 
-Test the generated schema AND execution behavior: valid typed delegation;
+Test the generated schema AND execution behavior on each surface the function
+is offered on (`psa_agents/src/tests/agent_functions/tests.rs` shows one
+function tested through all three): valid typed delegation;
 missing, extra, wrong-type, and nested/array arguments; no side effects on invalid
 input; cancellation; probe failures; and byte-bounded Unicode output following
 its specified truncation policy (retaining both ends for middle truncation).

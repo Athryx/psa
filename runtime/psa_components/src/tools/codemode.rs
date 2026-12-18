@@ -1,7 +1,13 @@
-use super::{ExecutionMode, Tool, ToolOutput, ToolSystemPrompt, typed_tool_execute};
-use crate::{codemode_functions::AgentCodeModeHost, prompts};
+use super::{ExecutionMode, ToolSystemPrompt};
+use crate::{
+    agent_functions::{AgentFunction, FunctionError, ToolSurface, ToolText},
+    codemode_functions::AgentCodeModeHost,
+};
 use llm_api::api::ToolDefinition;
-use psa::api::events::{EventType, FunctionCall};
+use psa::api::{
+    ToolId,
+    events::{EventType, FunctionCall},
+};
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use psa_codemode::MontyEngine;
 use psa_store::{NewEvent, PrivateEvent};
@@ -11,7 +17,7 @@ use std::{sync::Arc, time::Duration};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct CodeModeArgs {
+pub struct CodeModeArgs {
     /// Python code to execute in the agent's persistent REPL.
     code: String,
 }
@@ -26,19 +32,40 @@ impl CodeMode {
     }
 
     pub(crate) fn definition() -> ToolDefinition {
-        ToolDefinition::for_type::<CodeModeArgs>(
-            "codemode",
-            "Execute Python in a persistent sandboxed REPL. Use print() for output, await async functions, and call prior_results() without await.",
-            Some(false),
-        )
+        ToolDefinition::for_type::<CodeModeArgs>("codemode", DESCRIPTION, Some(false))
+    }
+}
+
+const DESCRIPTION: &str = "Execute Python in a persistent sandboxed REPL. Use print() for output, await async functions, and call prior_results() without await.";
+
+/// A tool only: CodeMode cannot call itself, and bash has no REPL.
+impl AgentFunction for CodeMode {
+    type Input = CodeModeArgs;
+    /// A script error flags the result as an error; its text is the traceback.
+    type Output = ToolText;
+
+    fn id(&self) -> ToolId {
+        ToolId::CodeMode
     }
 
-    async fn execute_typed(
+    fn name(&self) -> &'static str {
+        "codemode"
+    }
+
+    fn description(&self) -> String {
+        DESCRIPTION.into()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(12)
+    }
+
+    async fn execute(
         &self,
         arguments: CodeModeArgs,
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
-    ) -> ToolOutput {
+    ) -> Result<ToolText, FunctionError> {
         let host = AgentCodeModeHost::new(context);
         let result = self
             .engine
@@ -47,22 +74,18 @@ impl CodeMode {
         let calls = host.take_calls();
         record_calls(context, calls).await;
 
-        let mut output = if result.error {
-            ToolOutput::error(prompts::text(result.text))
-        } else {
-            ToolOutput::success(prompts::text(result.text))
-        };
+        // Saved with the result: the REPL state the next call resumes from,
+        // and the full output prior_results returns.
         if let Some(snapshot) = result.snapshot {
-            output
-                .private_events
-                .push(PrivateEvent::CodeModeSnapshot(snapshot));
+            context.stage_private_event(PrivateEvent::CodeModeSnapshot(snapshot))?;
         }
         if let Some(saved) = result.saved_text {
-            output
-                .private_events
-                .push(PrivateEvent::CodeModeOutput(saved));
+            context.stage_private_event(PrivateEvent::CodeModeOutput(saved))?;
         }
-        output
+        Ok(ToolText {
+            text: result.text,
+            error: result.error,
+        })
     }
 }
 
@@ -80,15 +103,7 @@ async fn record_calls(context: &mut AgentContext<'_>, calls: Vec<FunctionCall>) 
     }
 }
 
-impl Tool for CodeMode {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::CodeMode
-    }
-
-    fn tool_definition(&self) -> ToolDefinition {
-        Self::definition()
-    }
-
+impl ToolSurface for CodeMode {
     fn system_prompt(&self) -> ToolSystemPrompt {
         ToolSystemPrompt {
             tools: Some(concat!(
@@ -112,12 +127,6 @@ impl Tool for CodeMode {
     fn execution_mode(&self) -> ExecutionMode {
         ExecutionMode::Sequential
     }
-
-    fn cancellation_timeout(&self) -> Duration {
-        Duration::from_secs(12)
-    }
-
-    typed_tool_execute!(CodeModeArgs, execute_typed);
 }
 
 #[cfg(test)]
@@ -127,9 +136,18 @@ mod worker_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codemode_functions::{CodeModeFunction, prior_results::PriorResults};
+    use crate::{
+        codemode_functions::{CodeModeFunction, prior_results::PriorResults},
+        tools::Tool,
+    };
     use llm_api::api::parse_tool_arguments;
     use serde_json::json;
+
+    impl CodeMode {
+        fn system_prompt_for_test(&self) -> ToolSystemPrompt {
+            Tool::system_prompt(self)
+        }
+    }
 
     #[test]
     fn typed_arguments_require_only_code() {
@@ -163,7 +181,7 @@ mod tests {
         let prompt = CodeMode {
             engine: Arc::new(MontyEngine::new("monty")),
         }
-        .system_prompt();
+        .system_prompt_for_test();
         let directions = prompt.tools.unwrap();
         for guidance in [
             "not full CPython",
@@ -207,7 +225,7 @@ mod tests {
         let prompt = CodeMode {
             engine: Arc::new(MontyEngine::new("monty")),
         }
-        .system_prompt();
+        .system_prompt_for_test();
         assert_eq!(prompt.rules.len(), 2);
         let rule = &prompt.rules[0];
         for guidance in [
@@ -225,7 +243,7 @@ mod tests {
         let prompt = CodeMode {
             engine: Arc::new(MontyEngine::new("monty")),
         }
-        .system_prompt();
+        .system_prompt_for_test();
         let rule = &prompt.rules[1];
         assert!(rule.contains("If the codemode REPL gets into a bad state"));
         assert!(rule.contains("call the reset_codemode tool (it is not a Python function)"));
@@ -237,7 +255,7 @@ mod tests {
         let tool = CodeMode {
             engine: Arc::new(MontyEngine::new("monty")),
         };
-        assert_eq!(tool.execution_mode(), ExecutionMode::Sequential);
+        assert_eq!(Tool::execution_mode(&tool), ExecutionMode::Sequential);
     }
 
     #[test]

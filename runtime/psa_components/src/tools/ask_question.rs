@@ -1,7 +1,10 @@
-use super::{Tool, ToolOutput, ToolSystemPrompt, typed_tool_execute};
-use crate::prompts;
+use super::ToolSystemPrompt;
+use crate::{
+    agent_functions::{AgentFunction, CodeModeSurface, FunctionError, ToolSurface},
+    prompts,
+};
 use llm_api::api::ToolDefinition;
-use psa::api::{AskQuestionRequest, ClientQuery, ClientQueryResponse};
+use psa::api::{AskQuestionRequest, ClientQuery, ClientQueryResponse, ToolId};
 use psa_agents::{
     agent_context::AgentContext, cancellation::Cancellation, client_queries::ClientQueryError,
 };
@@ -9,23 +12,42 @@ use std::time::Duration;
 
 const MAX_OUTPUT_BYTES: usize = 50 * 1024;
 
+const DESCRIPTION: &str = "Ask the user one or more related questions together. Each question may include suggested choices; free-form answers are always accepted. Waits for client answers or cancellation. Returns the ordered answers as JSON, middle-truncated to 50 KiB when necessary.";
+
 pub struct AskQuestion;
 
 impl AskQuestion {
     pub(crate) fn definition() -> ToolDefinition {
-        ToolDefinition::for_type::<AskQuestionRequest>(
-            "ask_question",
-            "Ask the user one or more related questions together. Each question may include suggested choices; free-form answers are always accepted. Waits for client answers or cancellation. Returns the ordered answers as JSON, middle-truncated to 50 KiB when necessary.",
-            Some(false),
-        )
+        ToolDefinition::for_type::<AskQuestionRequest>("ask_question", DESCRIPTION, Some(false))
+    }
+}
+
+impl AgentFunction for AskQuestion {
+    type Input = AskQuestionRequest;
+    type Output = String;
+
+    fn id(&self) -> ToolId {
+        ToolId::AskQuestion
     }
 
-    async fn execute_typed(
+    fn name(&self) -> &'static str {
+        "ask_question"
+    }
+
+    fn description(&self) -> String {
+        DESCRIPTION.into()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(3)
+    }
+
+    async fn execute(
         &self,
         arguments: AskQuestionRequest,
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
-    ) -> ToolOutput {
+    ) -> Result<String, FunctionError> {
         let result = context
             .query_client(ClientQuery::AskQuestion(arguments), &mut cancellation)
             .await;
@@ -33,42 +55,30 @@ impl AskQuestion {
     }
 }
 
-impl Tool for AskQuestion {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::AskQuestion
-    }
-
-    fn tool_definition(&self) -> ToolDefinition {
-        Self::definition()
-    }
-
+impl ToolSurface for AskQuestion {
     fn system_prompt(&self) -> ToolSystemPrompt {
         ToolSystemPrompt {
             tools: Some("Group related questions in one request. Supply choices when useful, but allow the user to answer freely. Answers correspond to questions in order; long answer output is middle-truncated to 50 KiB.".into()),
             rules: Vec::new(),
         }
     }
-
-    fn cancellation_timeout(&self) -> Duration {
-        Duration::from_secs(3)
-    }
-
-    typed_tool_execute!(AskQuestionRequest, execute_typed);
 }
 
-fn format_query_result(result: Result<ClientQueryResponse, ClientQueryError>) -> ToolOutput {
+impl CodeModeSurface for AskQuestion {
+    fn is_async(&self) -> bool {
+        true
+    }
+}
+
+fn format_query_result(
+    result: Result<ClientQueryResponse, ClientQueryError>,
+) -> Result<String, FunctionError> {
     let message = match result {
         Ok(ClientQueryResponse::AskQuestion(response)) => match serde_json::to_string(&response) {
-            Ok(json) => {
-                return ToolOutput::success(prompts::text(
-                    prompts::truncate_middle(&json, MAX_OUTPUT_BYTES).into_owned(),
-                ));
-            }
+            Ok(json) => return Ok(prompts::truncate_middle(&json, MAX_OUTPUT_BYTES).into_owned()),
             Err(error) => format!("Could not encode client answers: {error}"),
         },
-        Err(ClientQueryError::Cancelled) => {
-            return ToolOutput::error(prompts::tool_interrupted());
-        }
+        Err(ClientQueryError::Cancelled) => return Err(FunctionError::cancelled()),
         Err(ClientQueryError::InvalidRequest(reason)) => {
             format!("Invalid question request: {reason}")
         }
@@ -77,24 +87,19 @@ fn format_query_result(result: Result<ClientQueryResponse, ClientQueryError>) ->
         }
         Err(error) => format!("Could not ask the client: {error}"),
     };
-    ToolOutput::error(prompts::text(
-        prompts::truncate_middle(&message, MAX_OUTPUT_BYTES).into_owned(),
-    ))
+    Err(FunctionError::failed(prompts::truncate_middle(
+        &message,
+        MAX_OUTPUT_BYTES,
+    )))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use llm_api::api::{ContentBlock, parse_tool_arguments};
+    use crate::agent_functions::FunctionErrorKind;
+    use llm_api::api::parse_tool_arguments;
     use psa::api::{AskQuestionResponse, ClientAnswer};
     use serde_json::json;
-
-    fn output_text(output: &ToolOutput) -> &str {
-        let [ContentBlock::Text(block)] = output.content.as_slice() else {
-            panic!("expected one text block");
-        };
-        &block.text
-    }
 
     #[test]
     fn schema_uses_the_shared_question_request() {
@@ -176,10 +181,9 @@ mod tests {
             }],
         };
         let expected = serde_json::to_value(&response).unwrap();
-        let output = format_query_result(Ok(ClientQueryResponse::AskQuestion(response)));
-        assert!(!output.error);
+        let output = format_query_result(Ok(ClientQueryResponse::AskQuestion(response))).unwrap();
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(output_text(&output)).unwrap(),
+            serde_json::from_str::<serde_json::Value>(&output).unwrap(),
             expected
         );
     }
@@ -193,31 +197,26 @@ mod tests {
                     answer: answer.clone(),
                     notes: None,
                 }],
-            })));
-        assert!(!output.error);
-        assert!(output_text(&output).len() <= MAX_OUTPUT_BYTES);
-        assert!(output_text(&output).contains("begin"));
-        assert!(output_text(&output).contains("end"));
+            })))
+            .unwrap();
+        assert!(output.len() <= MAX_OUTPUT_BYTES);
+        assert!(output.contains("begin"));
+        assert!(output.contains("end"));
 
-        let error = format_query_result(Err(ClientQueryError::InvalidRequest(answer)));
-        assert!(error.error);
-        assert!(output_text(&error).len() <= MAX_OUTPUT_BYTES);
-        assert!(output_text(&error).contains("begin"));
-        assert!(output_text(&error).ends_with("end"));
+        let error = format_query_result(Err(ClientQueryError::InvalidRequest(answer))).unwrap_err();
+        assert!(error.message.len() <= MAX_OUTPUT_BYTES);
+        assert!(error.message.contains("begin"));
+        assert!(error.message.ends_with("end"));
     }
 
     #[test]
     fn cancellation_and_service_errors_are_model_facing() {
-        let cancelled = format_query_result(Err(ClientQueryError::Cancelled));
-        assert!(cancelled.error);
-        assert_eq!(
-            serde_json::to_value(cancelled.content).unwrap(),
-            serde_json::to_value(prompts::tool_interrupted()).unwrap()
-        );
+        let cancelled = format_query_result(Err(ClientQueryError::Cancelled)).unwrap_err();
+        assert_eq!(cancelled, FunctionError::cancelled());
         for error in [ClientQueryError::Unavailable, ClientQueryError::Overloaded] {
-            let output = format_query_result(Err(error));
-            assert!(output.error);
-            assert!(output_text(&output).contains("Could not ask the client"));
+            let error = format_query_result(Err(error)).unwrap_err();
+            assert_eq!(error.kind, FunctionErrorKind::Failed);
+            assert!(error.message.contains("Could not ask the client"));
         }
     }
 }

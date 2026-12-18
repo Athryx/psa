@@ -1,16 +1,16 @@
-use crate::tools::{DynTool, Edit, Read, Write, tool_definition};
+use crate::tools::{Edit, Read, Write, tool_definition};
 use psa::api::ToolId;
 
 #[test]
 fn file_tool_instances_have_stable_ids_definitions_and_prompt_guidance() {
-    let tools: [(Box<dyn DynTool>, _, _); 3] = [
+    let tools: [(Box<dyn crate::tools::Tool>, _, _); 3] = [
         (Box::new(Read), ToolId::Read, "read"),
         (Box::new(Edit), ToolId::Edit, "edit"),
         (Box::new(Write), ToolId::Write, "write"),
     ];
     for (tool, id, name) in tools {
         assert_eq!(tool.id(), id);
-        let definition = tool.tool_definition();
+        let definition = tool.definition();
         assert_eq!(definition.name, name);
         assert_eq!(definition.strict, Some(false));
         assert!(

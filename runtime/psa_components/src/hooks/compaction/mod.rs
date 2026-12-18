@@ -58,7 +58,7 @@ impl CompactionHook {
         if cancellation.is_cancelled() || context.agent().state != AgentState::Running {
             return Ok(());
         }
-        let Some(model) = context.projection().model_config().cloned() else {
+        let Some(model) = context.model_config().cloned() else {
             return Ok(());
         };
         let window = match self.context_window {
@@ -96,7 +96,7 @@ impl CompactionHook {
         instructions: Option<&str>,
         cancellation: &mut Cancellation,
     ) -> Result<(), HookError> {
-        let Some(model) = context.projection().model_config().cloned() else {
+        let Some(model) = context.model_config().cloned() else {
             return save_log(
                 context,
                 false,

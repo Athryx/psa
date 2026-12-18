@@ -1,12 +1,9 @@
-//! Concrete internal functions callable from codemode. The function interface
-//! is re-exported from `psa_agents`.
+//! Functions offered only to CodeMode. The function interface is re-exported
+//! from `psa_agents`; functions also offered on other surfaces live in
+//! `agent_functions` or `tools`.
 
-pub(crate) mod board_messages;
-pub(crate) mod decide;
 pub(crate) mod help;
 mod host;
-pub(crate) mod list_decision_models;
-pub(crate) mod new_board_messages;
 pub(crate) mod prior_results;
 
 pub(crate) use host::AgentCodeModeHost;

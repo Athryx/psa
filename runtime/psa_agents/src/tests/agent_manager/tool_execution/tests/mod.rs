@@ -13,6 +13,11 @@ use tokio::sync::{Semaphore, mpsc};
 mod codemode;
 mod recovery;
 
+/// The newest event an invocation's snapshot includes.
+fn head(context: &AgentContext<'_>) -> EventId {
+    EventId(context.agent().next_event_id.0 - 1)
+}
+
 #[derive(Debug)]
 enum Notice {
     Enter(String, EventId, EventId, std::path::PathBuf),
@@ -66,7 +71,7 @@ impl ExecutionProbe {
         let _ = self.notices.send(Notice::Enter(
             label.clone(),
             context.agent().next_event_id,
-            context.projection().last_event_id,
+            head(context),
             context.session().working_directory.clone(),
         ));
         if arguments.invalid_save {
@@ -91,7 +96,7 @@ impl ExecutionProbe {
                 }))])
                 .await
                 .unwrap();
-            assert_eq!(context.projection().last_event_id, events[0].id);
+            assert_eq!(head(context), events[0].id);
             assert_eq!(context.agent().next_event_id.0, events[0].id.0 + 1);
             let _ = self
                 .notices
@@ -124,7 +129,7 @@ impl Tool for ExecutionProbe {
         self.id
     }
 
-    fn tool_definition(&self) -> api::ToolDefinition {
+    fn definition(&self) -> api::ToolDefinition {
         let name = match self.id {
             ToolId::ListSessions => "parallel",
             ToolId::Read => "sequential",
@@ -178,7 +183,7 @@ async fn parallel_calls_overlap_with_stable_snapshots_and_call_id_results() {
     let (parallel, release) = tool(ToolId::ListSessions, ExecutionMode::Parallel, &sender);
     let state = fixture
         .state(
-            vec![Box::new(parallel) as Box<dyn crate::tools::DynTool>],
+            vec![Box::new(parallel) as Box<dyn crate::tools::Tool>],
             &[
                 ("a", "parallel", serde_json::json!({"label":"a"})),
                 ("b", "parallel", serde_json::json!({"label":"b"})),
@@ -225,9 +230,9 @@ async fn sequential_calls_are_barriers_before_and_after() {
     let state = fixture
         .state(
             vec![
-                Box::new(parallel) as Box<dyn crate::tools::DynTool>,
-                Box::new(sequential) as Box<dyn crate::tools::DynTool>,
-                Box::new(later) as Box<dyn crate::tools::DynTool>,
+                Box::new(parallel) as Box<dyn crate::tools::Tool>,
+                Box::new(sequential) as Box<dyn crate::tools::Tool>,
+                Box::new(later) as Box<dyn crate::tools::Tool>,
             ],
             &[
                 ("a", "parallel", serde_json::json!({"label":"a"})),
@@ -261,8 +266,8 @@ async fn one_control_consumer_cancels_every_active_call_and_skips_pending_calls(
     let state = fixture
         .state(
             vec![
-                Box::new(parallel) as Box<dyn crate::tools::DynTool>,
-                Box::new(sequential) as Box<dyn crate::tools::DynTool>,
+                Box::new(parallel) as Box<dyn crate::tools::Tool>,
+                Box::new(sequential) as Box<dyn crate::tools::Tool>,
             ],
             &[
                 ("a", "parallel", serde_json::json!({"label":"a"})),
@@ -306,7 +311,7 @@ async fn concurrent_saves_are_serialized_and_refresh_only_the_saving_invocation(
     let (parallel, release) = tool(ToolId::ListSessions, ExecutionMode::Parallel, &sender);
     let state = fixture
         .state(
-            vec![Box::new(parallel) as Box<dyn crate::tools::DynTool>],
+            vec![Box::new(parallel) as Box<dyn crate::tools::Tool>],
             &[
                 ("a", "parallel", serde_json::json!({"label":"a", "saves":3})),
                 ("b", "parallel", serde_json::json!({"label":"b", "saves":3})),
@@ -351,7 +356,7 @@ async fn invalid_invocation_batch_replies_with_error_and_sibling_continues() {
     let (parallel, release) = tool(ToolId::ListSessions, ExecutionMode::Parallel, &sender);
     let state = fixture
         .state(
-            vec![Box::new(parallel) as Box<dyn crate::tools::DynTool>],
+            vec![Box::new(parallel) as Box<dyn crate::tools::Tool>],
             &[
                 (
                     "bad",
@@ -405,7 +410,7 @@ async fn a_non_running_save_cancels_peers_and_preserves_the_intentional_status()
     let (parallel, _) = tool(ToolId::ListSessions, ExecutionMode::Parallel, &sender);
     let state = fixture
         .state(
-            vec![Box::new(parallel) as Box<dyn crate::tools::DynTool>],
+            vec![Box::new(parallel) as Box<dyn crate::tools::Tool>],
             &[
                 ("a", "parallel", serde_json::json!({"label":"a"})),
                 (

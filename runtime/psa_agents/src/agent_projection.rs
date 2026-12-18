@@ -293,7 +293,8 @@ impl AgentProjection {
             EventType::Log(_)
             | EventType::Command(_)
             | EventType::DecisionCall(_)
-            | EventType::FunctionCall(_) => {}
+            | EventType::FunctionCall(_)
+            | EventType::MessageDelivered(_) => {}
             EventType::InferenceResultStart(start) => {
                 if self.open.is_some() {
                     return Err(invalid("overlapping inference result blocks"));

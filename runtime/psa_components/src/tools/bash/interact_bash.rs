@@ -1,11 +1,16 @@
 use super::{
-    super::{CodeModeResultType, Tool, ToolOutput, ToolSystemPrompt, typed_tool_execute},
+    super::ToolSystemPrompt,
     bash::{
-        ResultMode, backend_error, bash_result_type, format_result, optional_value, yield_duration,
+        BashResult, ResultMode, backend_error, format_result, note_latest_call, optional_value,
+        yield_duration,
     },
 };
-use crate::bundles::bash::BashHandle;
+use crate::{
+    agent_functions::{AgentFunction, CodeModeSurface, FunctionError, ResultClass, ToolSurface},
+    bundles::bash::BashHandle,
+};
 use llm_api::api::ToolDefinition;
+use psa::api::ToolId;
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -13,7 +18,7 @@ use std::time::Duration;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct InteractBashArgs {
+pub struct InteractBashArgs {
     /// Name of the background bash session
     session_name: String,
     /// Exact text to write to stdin (no newline added); omit or use empty string to just poll output
@@ -35,23 +40,43 @@ pub struct InteractBash {
 
 impl InteractBash {
     pub(crate) fn definition() -> ToolDefinition {
-        ToolDefinition::for_type::<InteractBashArgs>(
-            "interact_bash",
-            "Send text to a running bash session's stdin or poll for new stdout/stderr. Returns only output since the previous call (last 2000 lines / 50KB); full combined output stays in its log. Waits up to yield_time_ms (max 300000); defaults to 1000ms when sending stdin, 10000ms when polling.",
-            Some(false),
-        )
+        ToolDefinition::for_type::<InteractBashArgs>("interact_bash", DESCRIPTION, Some(false))
     }
 
     pub(crate) fn with_handle(handle: BashHandle) -> Self {
         Self { handle }
     }
+}
 
-    async fn execute_typed(
+const DESCRIPTION: &str = "Send text to a running bash session's stdin or poll for new stdout/stderr. Returns only output since the previous call (last 2000 lines / 50KB); full combined output stays in its log. Waits up to yield_time_ms (max 300000); defaults to 1000ms when sending stdin, 10000ms when polling.";
+
+impl AgentFunction for InteractBash {
+    type Input = InteractBashArgs;
+    type Output = ResultClass<BashResult>;
+
+    fn id(&self) -> ToolId {
+        ToolId::InteractBash
+    }
+
+    fn name(&self) -> &'static str {
+        "interact_bash"
+    }
+
+    fn description(&self) -> String {
+        DESCRIPTION.into()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(10)
+    }
+
+    async fn execute(
         &self,
         arguments: InteractBashArgs,
-        _context: &mut AgentContext<'_>,
+        context: &mut AgentContext<'_>,
         cancellation: Cancellation,
-    ) -> ToolOutput {
+    ) -> Result<ResultClass<BashResult>, FunctionError> {
+        note_latest_call(context, &arguments.session_name);
         let fallback = if arguments
             .stdin
             .as_ref()
@@ -61,49 +86,32 @@ impl InteractBash {
         } else {
             10000
         };
-        let wait = match yield_duration(
+        let wait = yield_duration(
             arguments.yield_time_ms.or(arguments.yield_timeout_ms),
             fallback,
-        ) {
-            Ok(wait) => wait,
-            Err(error) => return error,
-        };
-        let handle = &self.handle;
-        match handle
+        )?;
+        let result = self
+            .handle
             .interact(arguments.session_name, arguments.stdin, wait, cancellation)
             .await
-        {
-            Ok(result) => format_result(result, ResultMode::Interact),
-            Err(error) => backend_error(error),
-        }
+            .map_err(backend_error)?;
+        Ok(ResultClass(format_result(result, ResultMode::Interact)))
     }
 }
 
-impl Tool for InteractBash {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::InteractBash
+impl CodeModeSurface for InteractBash {
+    fn is_async(&self) -> bool {
+        true
     }
+}
 
-    fn tool_definition(&self) -> ToolDefinition {
-        Self::definition()
-    }
-
+impl ToolSurface for InteractBash {
     fn system_prompt(&self) -> ToolSystemPrompt {
         ToolSystemPrompt {
             tools: Some("Send stdin to or poll a background bash session for new output".into()),
             rules: Vec::new(),
         }
     }
-
-    fn cancellation_timeout(&self) -> Duration {
-        Duration::from_secs(10)
-    }
-
-    fn codemode_result_type(&self) -> Option<CodeModeResultType> {
-        Some(bash_result_type())
-    }
-
-    typed_tool_execute!(InteractBashArgs, execute_typed);
 }
 
 #[cfg(test)]

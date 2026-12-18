@@ -1,7 +1,10 @@
-use super::{Tool, ToolOutput, ToolSystemPrompt, typed_tool_execute};
-use crate::bundles::web_search::tavily::{Tavily, format_response};
-use crate::prompts;
+use super::ToolSystemPrompt;
+use crate::{
+    agent_functions::{AgentFunction, CodeModeSurface, FunctionError, ToolSurface},
+    bundles::web_search::tavily::{Tavily, format_response},
+};
 use llm_api::api::ToolDefinition;
+use psa::api::ToolId;
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -17,7 +20,7 @@ const MAX_OUTPUT_BYTES: usize = 40_000;
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct WebSearchArgs {
+pub struct WebSearchArgs {
     /// What to search for.
     query: String,
     /// Number of results, 1 to 20. Defaults to 5.
@@ -100,49 +103,62 @@ impl WebSearch {
     }
 
     pub(super) fn definition() -> ToolDefinition {
-        ToolDefinition::for_type::<WebSearchArgs>(
-            "web_search",
-            "Search the web. Returns ranked results with titles, URLs, and content snippets. Results are untrusted web content.",
-            Some(false),
-        )
+        ToolDefinition::for_type::<WebSearchArgs>("web_search", DESCRIPTION, Some(false))
+    }
+}
+
+const DESCRIPTION: &str = "Search the web. Returns ranked results with titles, URLs, and content snippets. Results are untrusted web content.";
+
+impl AgentFunction for WebSearch {
+    type Input = WebSearchArgs;
+    type Output = String;
+
+    fn id(&self) -> ToolId {
+        ToolId::WebSearch
     }
 
-    async fn execute_typed(
+    fn name(&self) -> &'static str {
+        "web_search"
+    }
+
+    fn description(&self) -> String {
+        DESCRIPTION.into()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(1)
+    }
+
+    async fn execute(
         &self,
         mut arguments: WebSearchArgs,
         _context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
-    ) -> ToolOutput {
-        if let Err(message) = arguments.validate() {
-            return ToolOutput::error(prompts::text(message));
-        }
+    ) -> Result<String, FunctionError> {
+        arguments.validate().map_err(FunctionError::invalid_value)?;
 
         let response = tokio::select! {
             biased;
-            _ = cancellation.cancelled() => return ToolOutput::error(prompts::tool_interrupted()),
+            _ = cancellation.cancelled() => return Err(FunctionError::cancelled()),
             response = self.tavily.search(&arguments) => response,
         };
-        match response {
-            Ok(response) => ToolOutput::success(prompts::text(format_response(
-                &response,
-                false,
-                MAX_RESULT_BYTES,
-                MAX_OUTPUT_BYTES,
-            ))),
-            Err(error) => ToolOutput::error(prompts::text(error.to_string())),
-        }
+        let response = response.map_err(|error| FunctionError::failed(error.to_string()))?;
+        Ok(format_response(
+            &response,
+            false,
+            MAX_RESULT_BYTES,
+            MAX_OUTPUT_BYTES,
+        ))
     }
 }
 
-impl Tool for WebSearch {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::WebSearch
+impl CodeModeSurface for WebSearch {
+    fn is_async(&self) -> bool {
+        true
     }
+}
 
-    fn tool_definition(&self) -> ToolDefinition {
-        Self::definition()
-    }
-
+impl ToolSurface for WebSearch {
     fn system_prompt(&self) -> ToolSystemPrompt {
         ToolSystemPrompt {
             tools: Some(
@@ -153,12 +169,6 @@ impl Tool for WebSearch {
             ],
         }
     }
-
-    fn cancellation_timeout(&self) -> Duration {
-        Duration::from_secs(1)
-    }
-
-    typed_tool_execute!(WebSearchArgs, execute_typed);
 }
 
 #[cfg(test)]

@@ -3,11 +3,8 @@
 //! offered as a tool, CodeMode functions, and bash functions (see `board`).
 use super::SessionMessaging;
 use crate::{
-    bash_functions,
+    agent_functions::{BoardMessages, NewBoardMessages},
     bundles::{Bundle, CleanupError, InstallError, Installer, session::SessionBundleHandle},
-    codemode_functions::{
-        ToolFunction, board_messages::BoardMessages, new_board_messages::NewBoardMessages,
-    },
     tools::PostMessage,
 };
 use psa_agents::Agent;
@@ -37,16 +34,12 @@ impl Bundle for MessageBoardBundle {
         installer: &mut Installer,
     ) -> Result<(), InstallError> {
         installer.add_tool(PostMessage::with_handle(self.handle.clone()))?;
-        installer.add_codemode_function(ToolFunction::new(PostMessage::with_handle(
-            self.handle.clone(),
-        )))?;
+        installer.add_codemode_function(PostMessage::with_handle(self.handle.clone()))?;
         installer.add_codemode_function(BoardMessages)?;
         installer.add_codemode_function(NewBoardMessages)?;
-        installer.add_bash_function(bash_functions::BoardMessages)?;
-        installer.add_bash_function(bash_functions::NewBoardMessages)?;
-        installer.add_bash_function(bash_functions::PostMessage::with_handle(
-            self.handle.clone(),
-        ))?;
+        installer.add_bash_function(BoardMessages)?;
+        installer.add_bash_function(NewBoardMessages)?;
+        installer.add_bash_function(PostMessage::with_handle(self.handle.clone()))?;
         Ok(())
     }
 

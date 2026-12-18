@@ -1,13 +1,13 @@
-use crate::tools::messaging::{format_delivery_output, require_messaging};
+use crate::tools::messaging::{bound_result, record_deliveries, require_messaging};
 use crate::{
+    agent_functions::{AgentFunction, CodeModeSurface, FunctionError, ToolSurface},
     bundles::{
         messaging::SessionMessaging,
         subagents::{ChildTemplate, templates::select_template},
     },
-    prompts,
-    tools::{Tool, ToolOutput, typed_tool_execute},
 };
 use llm_api::api::{ToolDefinition, ToolSchema};
+use psa::api::ToolId;
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -20,7 +20,7 @@ const TASK_DOC: &str = "Complete, self-contained instructions for the child.";
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct CreateAgentArgs {
+pub struct CreateAgentArgs {
     /// Unique name for the child; also used with send_message.
     name: String,
     /// Complete, self-contained instructions for the child.
@@ -47,7 +47,7 @@ impl CreateAgent {
     }
 
     /// Only expose choices that exist: a single template or model is implicit.
-    fn build_definition(templates: &[ChildTemplate]) -> ToolDefinition {
+    fn build_parameters(templates: &[ChildTemplate]) -> ToolSchema {
         let mut properties = serde_json::Map::new();
         properties.insert(
             "name".into(),
@@ -92,30 +92,46 @@ impl CreateAgent {
             );
         }
 
-        let parameters = json!({
+        ToolSchema::from(json!({
             "type": "object",
             "properties": properties,
             "required": required,
             "additionalProperties": false,
-        });
-        ToolDefinition {
-            name: "create_agent".into(),
-            description: DESCRIPTION.into(),
-            parameters: ToolSchema::from(parameters),
-            strict: Some(false),
-        }
+        }))
+    }
+}
+
+impl AgentFunction for CreateAgent {
+    type Input = CreateAgentArgs;
+    type Output = String;
+
+    fn id(&self) -> ToolId {
+        ToolId::CreateAgent
     }
 
-    async fn execute_typed(
+    fn name(&self) -> &'static str {
+        "create_agent"
+    }
+
+    fn description(&self) -> String {
+        DESCRIPTION.into()
+    }
+
+    fn parameters(&self) -> Option<ToolSchema> {
+        Some(Self::build_parameters(&self.templates))
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(2)
+    }
+
+    async fn execute(
         &self,
         args: CreateAgentArgs,
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
-    ) -> ToolOutput {
-        let handle = match require_messaging(&self.handle, context) {
-            Ok(handle) => handle,
-            Err(error) => return ToolOutput::error(prompts::text(error)),
-        };
+    ) -> Result<String, FunctionError> {
+        let handle = require_messaging(&self.handle, context).map_err(FunctionError::failed)?;
         let CreateAgentArgs {
             name,
             task,
@@ -123,7 +139,9 @@ impl CreateAgent {
             model,
         } = args;
         if name.trim().is_empty() || task.trim().is_empty() {
-            return ToolOutput::error(prompts::text("name and task must be nonempty"));
+            return Err(FunctionError::invalid_value(
+                "name and task must be nonempty",
+            ));
         }
         let template_name = agent_template
             .as_deref()
@@ -134,10 +152,7 @@ impl CreateAgent {
                 template.resolve_model(model.as_deref())?,
             ))
         });
-        let (definition_id, model) = match selected {
-            Ok(selected) => selected,
-            Err(error) => return ToolOutput::error(prompts::text(error)),
-        };
+        let (definition_id, model) = selected.map_err(FunctionError::invalid_value)?;
 
         let caller = context.agent().id;
         let result = async {
@@ -201,24 +216,23 @@ impl CreateAgent {
             ))
         }
         .await;
-        format_delivery_output(result)
+        let result = match result {
+            Ok((text, link)) => {
+                record_deliveries(context, vec![link]).await;
+                Ok(text)
+            }
+            Err(error) => Err(error),
+        };
+        bound_result(result)
     }
 }
 
-impl Tool for CreateAgent {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::CreateAgent
-    }
+impl ToolSurface for CreateAgent {}
 
-    fn tool_definition(&self) -> ToolDefinition {
-        Self::build_definition(&self.templates)
+impl CodeModeSurface for CreateAgent {
+    fn is_async(&self) -> bool {
+        true
     }
-
-    fn cancellation_timeout(&self) -> Duration {
-        Duration::from_secs(2)
-    }
-
-    typed_tool_execute!(CreateAgentArgs, execute_typed);
 }
 
 #[cfg(test)]
@@ -250,7 +264,7 @@ mod tests {
     }
 
     fn schema(templates: &[ChildTemplate]) -> Value {
-        serde_json::to_value(CreateAgent::build_definition(templates).parameters).unwrap()
+        serde_json::to_value(CreateAgent::build_parameters(templates)).unwrap()
     }
 
     #[test]

@@ -3,7 +3,9 @@
 use super::CodeModeError;
 use psa::api::events::{FunctionCall, FunctionSurface};
 use psa_agents::{
-    agent_context::AgentContext, cancellation::Cancellation, function_calls::recorded_text,
+    agent_context::AgentContext,
+    cancellation::Cancellation,
+    function_calls::{new_function_call_id, recorded_text},
 };
 use psa_codemode::{
     CodeModeHost, HostFunction,
@@ -51,9 +53,9 @@ impl CodeModeHost for AgentCodeModeHost<'_, '_> {
             .context
             .codemode_functions()
             .iter()
-            .filter_map(|entry| {
-                let result = entry.function.result_type()?;
-                Some((entry.function.definition().name, result))
+            .filter_map(|function| {
+                let result = function.codemode_result_type()?;
+                Some((function.definition().name, result))
             })
             .collect();
         result_classes::build_result_prelude(results.iter().map(|(function, result)| {
@@ -69,7 +71,7 @@ impl CodeModeHost for AgentCodeModeHost<'_, '_> {
         self.context
             .codemode_functions()
             .iter()
-            .map(|entry| entry.function.host_function())
+            .map(|function| function.host_function())
             .collect()
     }
 
@@ -83,13 +85,14 @@ impl CodeModeHost for AgentCodeModeHost<'_, '_> {
             .context
             .codemode_functions()
             .iter()
-            .map(|entry| &entry.function)
             .find(|function| function.definition().name == name)
             .ok_or_else(|| CodeModeError::runtime(format!("name '{name}' is not defined")))?;
+        let function_call_id = new_function_call_id();
         let mut child = self
             .context
             .child_invocation()
-            .ok_or_else(|| CodeModeError::runtime("Nested invocation unavailable"))?;
+            .ok_or_else(|| CodeModeError::runtime("Nested invocation unavailable"))?
+            .with_function_call_id(function_call_id.clone());
 
         let started = Instant::now();
         let result = function
@@ -107,6 +110,8 @@ impl CodeModeHost for AgentCodeModeHost<'_, '_> {
             surface: FunctionSurface::CodeMode,
             tool_call_id: self.context.tool_call_id().map(str::to_owned),
             bash_session: None,
+            function_call_id: Some(function_call_id),
+            function_id: Some(function.id()),
             name: name.to_owned(),
             arguments,
             output,

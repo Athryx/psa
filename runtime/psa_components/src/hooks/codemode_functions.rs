@@ -1,7 +1,7 @@
 //! Publishes the codemode function catalogue as its own system-prompt section.
 //! Installed by the CodeMode bundle; forks preserve their inherited prompt.
 use super::{Hook, HookError};
-use crate::codemode_functions::{CodeModeEntry, CodeModeListing};
+use crate::codemode_functions::{CodeModeFunction, CodeModeListing};
 use psa::api::events::{EventType, Message};
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use psa_store::NewEvent;
@@ -30,7 +30,7 @@ impl Hook for CodeModeFunctionsHook {
         let native_tools: Vec<String> = context
             .tools()
             .iter()
-            .map(|tool| tool.tool_definition().name)
+            .map(|tool| tool.definition().name)
             .collect();
         let Some(section) = format_codemode_functions(context.codemode_functions(), &native_tools)
         else {
@@ -55,7 +55,7 @@ impl Hook for CodeModeFunctionsHook {
 /// `native_tools` names the agent's direct tools so shared functions can be
 /// explained once instead of duplicated in prose.
 pub(crate) fn format_codemode_functions(
-    functions: &[CodeModeEntry],
+    functions: &[Box<dyn CodeModeFunction>],
     native_tools: &[String],
 ) -> Option<String> {
     if functions.is_empty() {
@@ -66,13 +66,13 @@ pub(crate) fn format_codemode_functions(
     let mut stubs = Vec::new();
     let mut help_only = Vec::new();
     let mut shared = false;
-    for entry in functions {
-        if entry.listing == CodeModeListing::HelpOnly {
-            help_only.push(entry.function.definition().name);
+    for function in functions {
+        if function.listing() == CodeModeListing::HelpOnly {
+            help_only.push(function.definition().name);
             continue;
         }
-        shared |= native_tools.contains(&entry.function.definition().name);
-        let stub = entry.function.python_stub();
+        shared |= native_tools.contains(&function.definition().name);
+        let stub = function.python_stub();
         classes.extend(stub.classes);
         stubs.push(stub.function);
     }
@@ -106,11 +106,17 @@ mod tests {
         CodeModeFunction, ToolFunction, help::Help, prior_results::PriorResults,
     };
 
-    fn entry(function: impl CodeModeFunction, listing: CodeModeListing) -> CodeModeEntry {
-        CodeModeEntry {
-            function: Box::new(function),
-            listing,
+    fn entry(
+        function: impl CodeModeFunction,
+        listing: CodeModeListing,
+    ) -> Box<dyn CodeModeFunction> {
+        let mut installer = psa_agents::bundles::Installer::default();
+        match listing {
+            CodeModeListing::SystemPrompt => installer.add_codemode_function(function),
+            CodeModeListing::HelpOnly => installer.add_help_only_codemode_function(function),
         }
+        .unwrap();
+        installer.take_codemode_functions().pop().unwrap()
     }
 
     #[test]

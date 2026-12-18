@@ -1,17 +1,17 @@
-use crate::tools::messaging::{format_tool_output, require_messaging};
+use crate::tools::messaging::{bound_result, require_messaging};
 use crate::{
+    agent_functions::{AgentFunction, CodeModeSurface, FunctionError, ToolSurface},
     bundles::messaging::SessionMessaging,
-    prompts,
-    tools::{Tool, ToolOutput, typed_tool_execute},
 };
 use llm_api::api::ToolDefinition;
+use psa::api::ToolId;
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::time::Duration;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct WaitMessageArgs {
+pub struct WaitMessageArgs {
     /// Seconds, greater than zero and at most 600; defaults to 120.
     #[serde(
         default,
@@ -31,42 +31,55 @@ impl WaitMessage {
         Self { handle }
     }
     pub(crate) fn definition() -> ToolDefinition {
-        ToolDefinition::for_type::<WaitMessageArgs>(
-            "wait_message",
-            "Wait for a message from another agent or the user, such as a child's final answer. timeout is in seconds (default 120, maximum 600). Fails immediately when no other agent is running, since no message could arrive.",
-            Some(false),
-        )
+        ToolDefinition::for_type::<WaitMessageArgs>("wait_message", DESCRIPTION, Some(false))
     }
-    async fn execute_typed(
+}
+
+const DESCRIPTION: &str = "Wait for a message from another agent or the user, such as a child's final answer. timeout is in seconds (default 120, maximum 600). Fails immediately when no other agent is running, since no message could arrive.";
+
+impl AgentFunction for WaitMessage {
+    type Input = WaitMessageArgs;
+    type Output = String;
+
+    fn id(&self) -> ToolId {
+        ToolId::WaitMessage
+    }
+
+    fn name(&self) -> &'static str {
+        "wait_message"
+    }
+
+    fn description(&self) -> String {
+        DESCRIPTION.into()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(2)
+    }
+
+    async fn execute(
         &self,
         args: WaitMessageArgs,
         context: &mut AgentContext<'_>,
         cancellation: Cancellation,
-    ) -> ToolOutput {
+    ) -> Result<String, FunctionError> {
         let timeout = args.timeout.unwrap_or(120.0);
         if !timeout.is_finite() || timeout <= 0.0 || timeout > 600.0 {
-            return ToolOutput::error(prompts::text("timeout must be >0 and <=600 seconds"));
+            return Err(FunctionError::invalid_value(
+                "timeout must be >0 and <=600 seconds",
+            ));
         }
-        let handle = match require_messaging(&self.handle, context) {
-            Ok(handle) => handle,
-            Err(error) => return ToolOutput::error(prompts::text(error)),
-        };
-        let result = handle.wait(context, timeout, cancellation).await;
-        format_tool_output(result)
+        let handle = require_messaging(&self.handle, context)?;
+        bound_result(handle.wait(context, timeout, cancellation).await)
     }
 }
-impl Tool for WaitMessage {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::WaitMessage
-    }
 
-    fn tool_definition(&self) -> ToolDefinition {
-        Self::definition()
+impl ToolSurface for WaitMessage {}
+
+impl CodeModeSurface for WaitMessage {
+    fn is_async(&self) -> bool {
+        true
     }
-    fn cancellation_timeout(&self) -> Duration {
-        Duration::from_secs(2)
-    }
-    typed_tool_execute!(WaitMessageArgs, execute_typed);
 }
 #[cfg(test)]
 mod tests {

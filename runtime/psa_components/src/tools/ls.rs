@@ -1,12 +1,13 @@
 //! Pi-compatible directory listing on the session probe.
 use super::{
-    Tool, ToolOutput, ToolSystemPrompt, file_ops,
+    ToolSystemPrompt, file_ops,
     search_ops::{self, MAX_BYTES},
-    typed_tool_execute,
 };
-use crate::prompts;
-use llm_api::api::ToolDefinition;
-use psa::api::probes::DirectoryEntry;
+use crate::{
+    agent_functions::{AgentFunction, CodeModeSurface, FunctionError, ToolSurface},
+    prompts,
+};
+use psa::api::{ToolId, probes::DirectoryEntry};
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use psa_shared::probe_transport::ProbeError;
 use schemars::JsonSchema;
@@ -17,7 +18,7 @@ const DEFAULT_LIMIT: usize = 500;
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
-struct LsArgs {
+pub struct LsArgs {
     /// Directory to list (default: current directory)
     #[serde(default)]
     path: Option<String>,
@@ -29,17 +30,33 @@ struct LsArgs {
 
 pub struct Ls;
 
-impl Ls {
-    async fn execute_typed(
+impl AgentFunction for Ls {
+    type Input = LsArgs;
+    type Output = String;
+
+    fn id(&self) -> ToolId {
+        ToolId::Ls
+    }
+
+    fn name(&self) -> &'static str {
+        "ls"
+    }
+
+    fn description(&self) -> String {
+        "List directory contents. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to 500 entries or 50KB (whichever is hit first).".into()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(5)
+    }
+
+    async fn execute(
         &self,
         arguments: LsArgs,
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
-    ) -> ToolOutput {
-        let probe = match context.probe() {
-            Ok(probe) => probe,
-            Err(error) => return probe_error(&error),
-        };
+    ) -> Result<String, FunctionError> {
+        let probe = context.probe().map_err(|error| probe_error(&error))?;
         let input = arguments.path.as_deref().unwrap_or(".");
         let limit = search_ops::effective_limit(arguments.limit, DEFAULT_LIMIT);
 
@@ -51,17 +68,26 @@ impl Ls {
         };
         let (path, entries) = tokio::select! {
             biased;
-            _ = cancellation.cancelled() => return ToolOutput::error(prompts::tool_interrupted()),
-            result = listing => match result {
-                Ok(result) => result,
-                Err(error) => return probe_error(&error),
-            },
+            _ = cancellation.cancelled() => return Err(FunctionError::cancelled()),
+            result = listing => result.map_err(|error| probe_error(&error))?,
         };
-        let entries = match entries {
-            Ok(entries) => entries,
-            Err(error) => return list_error(&error, &path),
-        };
-        ToolOutput::success(prompts::text(format_listing(entries, limit)))
+        let entries = entries.map_err(|error| list_error(&error, &path))?;
+        Ok(format_listing(entries, limit))
+    }
+}
+
+impl ToolSurface for Ls {
+    fn system_prompt(&self) -> ToolSystemPrompt {
+        ToolSystemPrompt {
+            tools: Some("List directory contents".into()),
+            rules: vec![],
+        }
+    }
+}
+
+impl CodeModeSurface for Ls {
+    fn is_async(&self) -> bool {
+        true
     }
 }
 
@@ -105,7 +131,7 @@ fn format_listing(mut entries: Vec<DirectoryEntry>, limit: usize) -> String {
     output
 }
 
-fn list_error(error: &ProbeError, path: &Path) -> ToolOutput {
+fn list_error(error: &ProbeError, path: &Path) -> FunctionError {
     let message = match file_ops::parse_remote_error_code(error) {
         Some("ENOENT") => format!("Path not found: {}", path.display()),
         Some("ENOTDIR") => format!("Not a directory: {}", path.display()),
@@ -114,42 +140,11 @@ fn list_error(error: &ProbeError, path: &Path) -> ToolOutput {
             file_ops::format_io_error(error, path, "scandir")
         ),
     };
-    ToolOutput::error(prompts::text(
-        prompts::truncate_middle(&message, 4096).into_owned(),
-    ))
+    FunctionError::failed(prompts::truncate_middle(&message, 4096))
 }
 
-fn probe_error(error: &ProbeError) -> ToolOutput {
-    ToolOutput::error(prompts::text(
-        prompts::truncate_middle(&error.to_string(), 4096).into_owned(),
-    ))
-}
-
-impl Tool for Ls {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::Ls
-    }
-
-    fn tool_definition(&self) -> ToolDefinition {
-        ToolDefinition::for_type::<LsArgs>(
-            "ls",
-            "List directory contents. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to 500 entries or 50KB (whichever is hit first).",
-            Some(false),
-        )
-    }
-
-    fn system_prompt(&self) -> ToolSystemPrompt {
-        ToolSystemPrompt {
-            tools: Some("List directory contents".into()),
-            rules: vec![],
-        }
-    }
-
-    fn cancellation_timeout(&self) -> Duration {
-        Duration::from_secs(5)
-    }
-
-    typed_tool_execute!(LsArgs, execute_typed);
+fn probe_error(error: &ProbeError) -> FunctionError {
+    FunctionError::failed(prompts::truncate_middle(&error.to_string(), 4096))
 }
 
 #[cfg(test)]

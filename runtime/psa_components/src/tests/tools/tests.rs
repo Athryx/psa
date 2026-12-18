@@ -1,4 +1,4 @@
-use super::{DynTool, Edit, Read, ToolId, Write, tool_definition};
+use super::{Edit, Read, ToolId, Write, tool_definition};
 use llm_api::api::{ToolDefinition, parse_tool_arguments};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -18,17 +18,14 @@ struct NestedEntry {
 
 #[test]
 fn concrete_unit_tools_have_their_registered_identities() {
-    let tools: [(Box<dyn DynTool>, _); 3] = [
+    let tools: [(Box<dyn crate::tools::Tool>, _); 3] = [
         (Box::new(Read), ToolId::Read),
         (Box::new(Edit), ToolId::Edit),
         (Box::new(Write), ToolId::Write),
     ];
     for (tool, id) in tools {
         assert_eq!(tool.id(), id);
-        assert_eq!(
-            tool.tool_definition().name,
-            tool_definition(id).unwrap().name
-        );
+        assert_eq!(tool.definition().name, tool_definition(id).unwrap().name);
     }
 }
 

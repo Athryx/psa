@@ -415,8 +415,6 @@ async fn saved_events_synchronize_projection_agent_status_and_publication() {
         .unwrap();
     assert_eq!(saved.len(), 3);
     assert_eq!(context.agent().state, AgentState::Interrupted);
-    assert_eq!(context.projection().status, AgentState::Interrupted);
-    assert_eq!(context.projection().last_event_id, EventId(3));
     assert_eq!(context.agent().next_event_id, EventId(4));
     assert_events(&context.load_all_events().await.unwrap(), &saved);
     assert!(
@@ -460,7 +458,7 @@ impl Tool for TraceTool {
         psa::api::ToolId::ListSessions
     }
 
-    fn tool_definition(&self) -> api::ToolDefinition {
+    fn definition(&self) -> api::ToolDefinition {
         psa_components::tools::tool_definition(psa::api::ToolId::ListSessions).unwrap()
     }
 
@@ -530,7 +528,7 @@ impl Tool for ValidationTool {
         psa::api::ToolId::Edit
     }
 
-    fn tool_definition(&self) -> api::ToolDefinition {
+    fn definition(&self) -> api::ToolDefinition {
         api::ToolDefinition::for_type::<ValidationArgs>(
             "validation",
             "Validate arguments",
@@ -742,7 +740,6 @@ async fn stop_without_tools_preserves_running_when_interrupt_is_already_queued()
             .unwrap()
     );
     assert_eq!(context.agent().state, AgentState::Running);
-    assert_eq!(context.projection().status, AgentState::Running);
     assert_eq!(context.load_all_events().await.unwrap().len(), events.len());
     fixture.close().await;
 }
@@ -774,7 +771,6 @@ async fn stop_without_tools_does_not_complete_when_cancelled_during_trace_read()
     }
 
     assert_eq!(context.agent().state, AgentState::Running);
-    assert_eq!(context.projection().status, AgentState::Running);
     assert_eq!(context.load_all_events().await.unwrap().len(), events.len());
     fixture.close().await;
 }
@@ -801,7 +797,6 @@ async fn stop_without_tools_only_completes_answers_without_tool_calls() {
             AgentState::Idle
         };
         assert_eq!(context.agent().state, expected);
-        assert_eq!(context.projection().status, expected);
         let mut cursor = fixture.database.read().await.unwrap();
         assert_eq!(cursor.get_agent(agent.id).await.unwrap().state, expected);
         cursor.close().await.unwrap();
@@ -829,7 +824,6 @@ async fn hooks_share_trace_and_session_capabilities_and_save_status() {
             .unwrap()
     );
     assert_eq!(context.agent().state, AgentState::Idle);
-    assert_eq!(context.projection().status, AgentState::Idle);
     let saved = context.load_all_events().await.unwrap();
     assert_eq!(saved.len(), 3);
     assert!(matches!(&saved[1].kind, EventType::Log(log) if log.message == "hook trace"));

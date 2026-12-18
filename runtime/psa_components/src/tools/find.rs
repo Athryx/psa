@@ -1,12 +1,13 @@
 //! Pi-compatible file search by glob using the probe's bundled fd.
 use super::{
-    Tool, ToolOutput, ToolSystemPrompt, file_ops,
+    ToolSystemPrompt, file_ops,
     search_ops::{self, Flow, MAX_BYTES},
-    typed_tool_execute,
 };
-use crate::prompts;
-use llm_api::api::ToolDefinition;
-use psa::api::probes::Command;
+use crate::{
+    agent_functions::{AgentFunction, CodeModeSurface, FunctionError, ToolSurface},
+    prompts,
+};
+use psa::api::{ToolId, probes::Command};
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use psa_shared::probe_transport::ProbeError;
 use schemars::JsonSchema;
@@ -17,7 +18,7 @@ const DEFAULT_LIMIT: usize = 1000;
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
-struct FindArgs {
+pub struct FindArgs {
     /// Glob pattern relative to the search directory, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth
     pattern: String,
     /// Directory to search in (default: current directory)
@@ -31,17 +32,33 @@ struct FindArgs {
 
 pub struct Find;
 
-impl Find {
-    async fn execute_typed(
+impl AgentFunction for Find {
+    type Input = FindArgs;
+    type Output = String;
+
+    fn id(&self) -> ToolId {
+        ToolId::Find
+    }
+
+    fn name(&self) -> &'static str {
+        "find"
+    }
+
+    fn description(&self) -> String {
+        "Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to 1000 results or 50KB (whichever is hit first).".into()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(5)
+    }
+
+    async fn execute(
         &self,
         arguments: FindArgs,
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
-    ) -> ToolOutput {
-        let probe = match context.probe() {
-            Ok(probe) => probe,
-            Err(error) => return probe_error(&error),
-        };
+    ) -> Result<String, FunctionError> {
+        let probe = context.probe().map_err(|error| probe_error(&error))?;
         let cwd = context.session().working_directory.clone();
         let input = arguments.path.as_deref().unwrap_or(".");
         let limit = search_ops::effective_limit(arguments.limit, DEFAULT_LIMIT);
@@ -56,16 +73,25 @@ impl Find {
         };
         let result = tokio::select! {
             biased;
-            _ = cancellation.cancelled() => return ToolOutput::error(prompts::tool_interrupted()),
-            result = search => result,
+            _ = cancellation.cancelled() => return Err(FunctionError::cancelled()),
+            result = search => result.map_err(|error| probe_error(&error))?,
         };
-        match result {
-            Ok(Ok(text)) => ToolOutput::success(prompts::text(text)),
-            Ok(Err(message)) => ToolOutput::error(prompts::text(
-                prompts::truncate_middle(&message, 4096).into_owned(),
-            )),
-            Err(error) => probe_error(&error),
+        result.map_err(|message| FunctionError::failed(prompts::truncate_middle(&message, 4096)))
+    }
+}
+
+impl ToolSurface for Find {
+    fn system_prompt(&self) -> ToolSystemPrompt {
+        ToolSystemPrompt {
+            tools: Some("Find files by glob pattern (respects .gitignore)".into()),
+            rules: vec![],
         }
+    }
+}
+
+impl CodeModeSurface for Find {
+    fn is_async(&self) -> bool {
+        true
     }
 }
 
@@ -210,37 +236,8 @@ impl<'a> Results<'a> {
     }
 }
 
-fn probe_error(error: &ProbeError) -> ToolOutput {
-    ToolOutput::error(prompts::text(
-        prompts::truncate_middle(&error.to_string(), 4096).into_owned(),
-    ))
-}
-
-impl Tool for Find {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::Find
-    }
-
-    fn tool_definition(&self) -> ToolDefinition {
-        ToolDefinition::for_type::<FindArgs>(
-            "find",
-            "Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to 1000 results or 50KB (whichever is hit first).",
-            Some(false),
-        )
-    }
-
-    fn system_prompt(&self) -> ToolSystemPrompt {
-        ToolSystemPrompt {
-            tools: Some("Find files by glob pattern (respects .gitignore)".into()),
-            rules: vec![],
-        }
-    }
-
-    fn cancellation_timeout(&self) -> Duration {
-        Duration::from_secs(5)
-    }
-
-    typed_tool_execute!(FindArgs, execute_typed);
+fn probe_error(error: &ProbeError) -> FunctionError {
+    FunctionError::failed(prompts::truncate_middle(&error.to_string(), 4096))
 }
 
 #[cfg(test)]

@@ -9,10 +9,10 @@ use super::{
     supervisor::{BoundaryReply, CommandWork, LifecycleHook, SupervisorClient},
 };
 use crate::{
-    bash_functions::BashFunctionEntry,
+    bash_functions::BashFunctions,
     bundles::InstalledComponents,
     cancellation::wait_for_interrupt,
-    codemode_functions::CodeModeEntry,
+    codemode_functions::{CodeModeFunction, CodeModeFunctions},
     factory::{ComponentFactory, SessionComponentsHandle},
     hooks::{run_command_hooks, run_hooks},
     probes::{ProbeHandle, ProbeRegistry},
@@ -60,8 +60,8 @@ pub struct AgentManagerState {
     session: Session,
     definition: psa::api::AgentDefinition,
     tools: Tools,
-    codemode_functions: Arc<[CodeModeEntry]>,
-    bash_functions: Arc<[BashFunctionEntry]>,
+    codemode_functions: CodeModeFunctions,
+    bash_functions: BashFunctions,
     components: Option<Arc<Mutex<InstalledComponents>>>,
     publication: Publication,
     pending_persistence: Option<PendingPersistence>,
@@ -97,15 +97,23 @@ impl AgentManagerState {
         &self.definition
     }
 
-    pub fn tools(&self) -> &[Box<dyn tools::DynTool>] {
+    pub fn tools(&self) -> &[Box<dyn tools::Tool>] {
         &self.tools
     }
 
-    pub fn codemode_functions(&self) -> &[CodeModeEntry] {
+    pub(crate) fn shared_tools(&self) -> &Tools {
+        &self.tools
+    }
+
+    pub(crate) fn shared_codemode_functions(&self) -> &CodeModeFunctions {
         &self.codemode_functions
     }
 
-    pub fn bash_functions(&self) -> &Arc<[BashFunctionEntry]> {
+    pub fn codemode_functions(&self) -> &[Box<dyn CodeModeFunction>] {
+        &self.codemode_functions
+    }
+
+    pub fn bash_functions(&self) -> &BashFunctions {
         &self.bash_functions
     }
 
@@ -117,7 +125,7 @@ impl AgentManagerState {
 
     /// Test seam: replace the installed codemode functions.
     #[doc(hidden)]
-    pub fn set_codemode_functions(&mut self, functions: Arc<[CodeModeEntry]>) {
+    pub fn set_codemode_functions(&mut self, functions: CodeModeFunctions) {
         self.codemode_functions = functions;
     }
 
@@ -394,11 +402,10 @@ impl AgentManagerState {
                         retry::MAX_INFERENCE_ATTEMPTS
                     ))])
                     .await?;
-                    let interrupted = tokio::select! {
-                        biased;
-                        _ = wait_for_interrupt(&mut self.session, controls) => true,
-                        _ = tokio::time::sleep(delay) => false,
-                    };
+                    let interrupted = self
+                        .wait_saving(controls, tokio::time::sleep(delay))
+                        .await?
+                        .is_none();
                     if interrupted {
                         break build_unstreamed_response(
                             request.history.config.clone(),
@@ -462,6 +469,28 @@ impl AgentManagerState {
         Ok(())
     }
 
+    /// Wait for `work` while saving queued requests from bash functions and
+    /// other callers outside the agent loop, so they are not held until the
+    /// next tool batch. Saves made during inference are ordered before its
+    /// result, whose request did not include them. `None` means interrupted.
+    async fn wait_saving<T>(
+        &mut self,
+        controls: &mut UnboundedMailbox<AgentManagerMessage>,
+        work: impl std::future::Future<Output = T>,
+    ) -> Result<Option<T>, AgentError> {
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                biased;
+                _ = wait_for_interrupt(&mut self.session, controls) => return Ok(None),
+                Some(request) = self.invocation_saves.recv() => {
+                    self.handle_save_request(request).await?;
+                }
+                output = &mut work => return Ok(Some(output)),
+            }
+        }
+    }
+
     /// Wait for the session probe to reconnect. Interrupts the agent and
     /// returns `None` if it stays offline or the wait is interrupted.
     async fn wait_for_probe(
@@ -477,20 +506,27 @@ impl AgentManagerState {
         .await?;
 
         // The session's probe may change while waiting, so re-read it on each update.
-        let reconnected = tokio::time::timeout(timeout, async {
+        let waited = tokio::time::timeout(timeout, async {
             loop {
                 let probe_id = self.session.probe_id;
                 tokio::select! {
                     biased;
                     message = controls.recv() => match message {
                         Some(AgentManagerMessage::SessionUpdated { session }) => self.session = session,
-                        Some(AgentManagerMessage::Interrupt) | None => return None,
+                        Some(AgentManagerMessage::Interrupt) | None => return Ok(None),
                     },
-                    probe = probes.wait_for_handle(probe_id) => return probe.ok(),
+                    Some(request) = self.invocation_saves.recv() => {
+                        self.handle_save_request(request).await?;
+                    }
+                    probe = probes.wait_for_handle(probe_id) => return Ok::<_, AgentError>(probe.ok()),
                 }
             }
         })
         .await;
+        let reconnected = match waited {
+            Ok(waited) => Ok(waited?),
+            Err(elapsed) => Err(elapsed),
+        };
 
         match reconnected {
             Ok(Some(probe)) => {
@@ -522,11 +558,12 @@ impl AgentManagerState {
         controls: &mut UnboundedMailbox<AgentManagerMessage>,
         invocation: &str,
     ) -> Result<ModelResponse, AgentError> {
-        let generated = tokio::select! {
-            biased;
-            _ = wait_for_interrupt(&mut self.session, controls) => None,
-            generated = provider.generate(&request.history, &request.config) => Some(generated),
-        };
+        let generated = self
+            .wait_saving(
+                controls,
+                provider.generate(&request.history, &request.config),
+            )
+            .await?;
         let response = match generated {
             Some(Ok(stream)) => self.collect_response(stream, controls, invocation).await?,
             Some(Err(error)) => {
@@ -550,13 +587,9 @@ impl AgentManagerState {
         invocation: &str,
     ) -> Result<ModelResponse, AgentError> {
         loop {
-            let event = tokio::select! {
-                biased;
-                _ = wait_for_interrupt(&mut self.session, controls) => {
-                    stream.close();
-                    break;
-                }
-                event = stream.next_event() => event,
+            let Some(event) = self.wait_saving(controls, stream.next_event()).await? else {
+                stream.close();
+                break;
             };
             let Some(Ok(event)) = event else {
                 break;

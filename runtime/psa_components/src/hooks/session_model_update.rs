@@ -26,7 +26,7 @@ impl Hook for SessionModelUpdateHook {
             .definition()
             .model
             .resolve(&context.session().model_config);
-        if context.projection().model_config() == Some(&model) {
+        if context.model_config() == Some(&model) {
             return Ok(());
         }
 

@@ -8,27 +8,37 @@
 //! so commands work while the agent infers or runs other tools, and records the
 //! call as a `FunctionCall` event linked to the bash tool call.
 //!
+//! A command gets the same `AgentContext` as a tool, with a snapshot loaded
+//! when it is called. Its saves go through the runtime, and [`BashCall`] says
+//! where it ran.
+//!
 //! The low-level interface takes argument strings and returns text and an exit
-//! code. [`typed_bash_execute!`] adds clap parsing, `--help`, and an optional
-//! `--json` output mode chosen by the [`CommandOutput`] the function returns.
+//! code. Most commands are agent functions with
+//! [`BashSurface`](crate::agent_functions::BashSurface), which add clap
+//! parsing, `--help`, and an optional `--json` output mode chosen by the
+//! [`CommandOutput`] they return; [`parse_command_line`] and
+//! [`render_command_result`] do the same for a direct implementation.
 
 mod context;
 mod scopes;
 mod serve;
 
-pub use context::BashFunctionContext;
+pub use context::BashCall;
 pub use scopes::{BashScopes, ScopeGuard, ScopeRegistration};
 pub use serve::serve_probe_request;
 
-use crate::cancellation::Cancellation;
+use crate::{agent_context::AgentContext, cancellation::Cancellation, tools::ToolId};
 use futures_util::future::BoxFuture;
 use std::time::Duration;
 
-/// Name and one-line summary of a command, as listed to the agent.
+/// A command as documented to the agent: its name and one-line summary in
+/// the command listing, and its full description in `--help`.
 #[derive(Debug, Clone)]
 pub struct BashFunctionDefinition {
     pub name: String,
     pub summary: String,
+    /// Shown by `--help` below the summary; empty when the summary says it all.
+    pub description: String,
 }
 
 /// What a process passed when it invoked a command.
@@ -67,27 +77,26 @@ impl BashOutput {
     }
 }
 
+/// A command agents call from their bash sessions.
+///
+/// Most commands are [`AgentFunction`](crate::agent_functions::AgentFunction)s
+/// with [`BashSurface`](crate::agent_functions::BashSurface); implement this
+/// trait directly only for what an agent function cannot express.
 pub trait BashFunction: Send + Sync + 'static {
+    /// The function's identity, shared with its other surfaces.
+    fn id(&self) -> ToolId;
     fn definition(&self) -> BashFunctionDefinition;
     fn cancellation_timeout(&self) -> Duration;
     fn execute<'a>(
         &'a self,
         invocation: BashInvocation,
-        context: &'a BashFunctionContext,
+        context: &'a mut AgentContext<'_>,
         cancellation: Cancellation,
     ) -> BoxFuture<'a, BashOutput>;
 }
 
-/// An installed command.
-pub struct BashFunctionEntry {
-    pub function: Box<dyn BashFunction>,
-}
-
-impl BashFunctionEntry {
-    pub fn name(&self) -> String {
-        self.function.definition().name
-    }
-}
+/// Installed commands, shared between a worker and its invocations.
+pub type BashFunctions = std::sync::Arc<[Box<dyn BashFunction>]>;
 
 /// A typed command's failure: printed to stderr with its exit code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +138,12 @@ pub trait CommandOutput {
     const JSON: bool;
 
     fn render_text(&self) -> String;
+
+    /// The command's exit code for this result; a result may report a
+    /// failure, such as a check that did not pass, without being an error.
+    fn exit_code(&self) -> i32 {
+        0
+    }
 
     /// Only called when `JSON` is true.
     fn render_json(&self) -> serde_json::Value {
@@ -183,6 +198,9 @@ where
         .about(definition.summary.clone())
         .color(clap::ColorChoice::Never)
         .disable_version_flag(true);
+    if let Some(long_about) = long_about(definition) {
+        command = command.long_about(long_about);
+    }
     command = A::augment_args(command);
     if O::JSON {
         command = command.arg(
@@ -204,6 +222,19 @@ where
     };
     let arguments = A::from_arg_matches(&matches).map_err(render_clap_error)?;
     Ok((arguments, format))
+}
+
+/// `--help`'s text above the arguments: the summary, then the description,
+/// once when the description begins with the summary.
+fn long_about(definition: &BashFunctionDefinition) -> Option<String> {
+    let description = definition.description.trim();
+    if description.is_empty() || description == definition.summary {
+        return None;
+    }
+    if description.starts_with(definition.summary.trim_end_matches('.')) {
+        return Some(description.to_owned());
+    }
+    Some(format!("{}\n\n{description}", definition.summary))
 }
 
 fn render_clap_error(error: clap::Error) -> BashOutput {
@@ -230,7 +261,11 @@ pub fn render_command_result<O: CommandOutput>(
             if !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
             }
-            BashOutput::success(text)
+            BashOutput {
+                stdout: text,
+                stderr: String::new(),
+                exit_code: output.exit_code(),
+            }
         }
         Err(error) => {
             let mut message = error.message;
@@ -241,45 +276,6 @@ pub fn render_command_result<O: CommandOutput>(
         }
     }
 }
-
-/// Generate [`BashFunction::execute`] for a typed command. The named async
-/// method takes the parsed `clap::Args` struct, the piped input, the context,
-/// and cancellation, and returns `Result<$output, CommandError>`.
-#[macro_export]
-macro_rules! typed_bash_execute {
-    ($arguments:ty, $output:ty, $execute_typed:ident) => {
-        fn execute<'a>(
-            &'a self,
-            invocation: $crate::bash_functions::BashInvocation,
-            context: &'a $crate::bash_functions::BashFunctionContext,
-            mut cancellation: $crate::cancellation::Cancellation,
-        ) -> $crate::__private::BoxFuture<'a, $crate::bash_functions::BashOutput> {
-            Box::pin(async move {
-                if cancellation.is_cancelled() {
-                    return $crate::bash_functions::BashOutput::failure(
-                        "Execution cancelled\n",
-                        130,
-                    );
-                }
-                let definition = $crate::bash_functions::BashFunction::definition(self);
-                let (arguments, format) = match $crate::bash_functions::parse_command_line::<
-                    $arguments,
-                    $output,
-                >(&definition, &invocation.args)
-                {
-                    Ok(parsed) => parsed,
-                    Err(output) => return output,
-                };
-                let result: Result<$output, $crate::bash_functions::CommandError> = self
-                    .$execute_typed(arguments, invocation.stdin, context, cancellation)
-                    .await;
-                $crate::bash_functions::render_command_result(result, format)
-            })
-        }
-    };
-}
-
-pub use crate::typed_bash_execute;
 
 #[cfg(test)]
 #[path = "../tests/bash_functions/tests.rs"]

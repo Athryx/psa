@@ -49,7 +49,7 @@ fn entry_and_byte_limits_add_pi_notices() {
 
 #[test]
 fn schema_and_arguments_match_pi() {
-    let definition = Ls.tool_definition();
+    let definition = crate::tools::Tool::definition(&Ls);
     assert_eq!(definition.name, "ls");
     let schema = serde_json::to_value(&definition.parameters).unwrap();
     assert!(

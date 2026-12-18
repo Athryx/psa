@@ -145,7 +145,7 @@ impl Tool for Read {
         psa::api::ToolId::Read
     }
 
-    fn tool_definition(&self) -> ToolDefinition {
+    fn definition(&self) -> ToolDefinition {
         ToolDefinition::for_type::<ReadArgs>(
             "read",
             "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
@@ -175,11 +175,7 @@ impl Tool for Read {
 /// input. An unknown model, no catalog, or an entry that lists no modalities
 /// is assumed to accept images.
 async fn require_image_input(context: &AgentContext<'_>, mime: &str) -> Result<(), String> {
-    let Some(model) = context
-        .projection()
-        .model_config()
-        .map(|config| &config.model)
-    else {
+    let Some(model) = context.model_config().map(|config| &config.model) else {
         return Ok(());
     };
     let Some(catalog) = context.runtime().model_catalog() else {
@@ -713,7 +709,7 @@ mod tests {
 
     #[test]
     fn schema_and_number_arguments_match_pi() {
-        let definition = Read.tool_definition();
+        let definition = Read.definition();
         let schema = serde_json::to_value(&definition.parameters).unwrap();
         assert_eq!(definition.name, "read");
         assert_eq!(schema["required"], json!(["path"]));

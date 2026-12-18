@@ -1,9 +1,10 @@
 use crate::{
+    agent_functions::{AgentFunction, FunctionError, ToolSurface},
     bundles::goal::{GoalHandle, GoalOperation, GoalStatus},
-    prompts,
-    tools::{ExecutionMode, Tool, ToolOutput, ToolSystemPrompt, typed_tool_execute},
+    tools::{ExecutionMode, ToolSystemPrompt},
 };
 use llm_api::api::ToolDefinition;
+use psa::api::ToolId;
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -11,7 +12,7 @@ use std::time::Duration;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SetGoalStatusArgs {
+pub struct SetGoalStatusArgs {
     status: GoalStatus,
     /// Explanation including evidence when completed or blocked
     #[serde(default, deserialize_with = "optional_reason")]
@@ -32,49 +33,54 @@ pub struct SetGoalStatus {
 
 impl SetGoalStatus {
     pub(crate) fn definition() -> ToolDefinition {
-        ToolDefinition::for_type::<SetGoalStatusArgs>(
-            "set_goal_status",
-            "Update an existing goal. For completed or blocked, supply a reason explaining strong evidence for that status; never invent evidence. Use running only when the user asks to resume a blocked/interrupted goal. Completed clears the goal.",
-            Some(false),
-        )
+        ToolDefinition::for_type::<SetGoalStatusArgs>("set_goal_status", DESCRIPTION, Some(false))
     }
 
     pub(crate) fn with_handle(handle: GoalHandle) -> Self {
         Self { handle }
     }
+}
 
-    async fn execute_typed(
+const DESCRIPTION: &str = "Update an existing goal. For completed or blocked, supply a reason explaining strong evidence for that status; never invent evidence. Use running only when the user asks to resume a blocked/interrupted goal. Completed clears the goal.";
+
+impl AgentFunction for SetGoalStatus {
+    type Input = SetGoalStatusArgs;
+    type Output = String;
+
+    fn id(&self) -> ToolId {
+        ToolId::SetGoalStatus
+    }
+
+    fn name(&self) -> &'static str {
+        "set_goal_status"
+    }
+
+    fn description(&self) -> String {
+        DESCRIPTION.into()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(3)
+    }
+
+    async fn execute(
         &self,
         arguments: SetGoalStatusArgs,
         context: &mut AgentContext<'_>,
         cancellation: Cancellation,
-    ) -> ToolOutput {
-        let handle = &self.handle;
-        match handle
-            .execute(
-                GoalOperation::Status {
-                    status: arguments.status,
-                    reason: arguments.reason,
-                },
-                context,
-                cancellation,
-            )
-            .await
-        {
-            Ok(message) => ToolOutput::success(prompts::text(message)),
-            Err(error) => ToolOutput::error(prompts::text(error)),
-        }
+    ) -> Result<String, FunctionError> {
+        let operation = GoalOperation::Status {
+            status: arguments.status,
+            reason: arguments.reason,
+        };
+        Ok(self
+            .handle
+            .execute(operation, context, cancellation)
+            .await?)
     }
 }
 
-impl Tool for SetGoalStatus {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::SetGoalStatus
-    }
-
-    fn tool_definition(&self) -> ToolDefinition {
-        Self::definition()
-    }
+impl ToolSurface for SetGoalStatus {
     fn system_prompt(&self) -> ToolSystemPrompt {
         ToolSystemPrompt { tools: None, rules: vec![
             "Call set_goal_status(completed or blocked) only with strong evidence, included in reason. Call set_goal_status(running) only when the user asks to resume a blocked/interrupted goal.".into(),
@@ -84,10 +90,6 @@ impl Tool for SetGoalStatus {
     fn execution_mode(&self) -> ExecutionMode {
         ExecutionMode::Sequential
     }
-    fn cancellation_timeout(&self) -> Duration {
-        Duration::from_secs(3)
-    }
-    typed_tool_execute!(SetGoalStatusArgs, execute_typed);
 }
 
 #[cfg(test)]

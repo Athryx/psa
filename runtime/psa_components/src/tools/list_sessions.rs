@@ -1,7 +1,10 @@
-use super::{Tool, ToolOutput, ToolSystemPrompt, typed_tool_execute};
-use crate::prompts;
+use super::ToolSystemPrompt;
+use crate::{
+    agent_functions::{AgentFunction, BashSurface, CodeModeSurface, FunctionError, ToolSurface},
+    prompts,
+};
 use llm_api::api::ToolDefinition;
-use psa::api::SessionId;
+use psa::api::{SessionId, ToolId};
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -11,46 +14,63 @@ use time::format_description::well_known::Rfc3339;
 /// Bounds the listing so a large server does not flood the context.
 const MAX_OUTPUT_BYTES: usize = 50 * 1024;
 
+const DESCRIPTION: &str = "List psa sessions on this server with their ids, names, working directories, and creation times. Lists root sessions by default, or the forks of `parent`.";
+
 pub struct ListSessions;
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema, clap::Args)]
 #[serde(deny_unknown_fields)]
-struct ListSessionsArgs {
+pub struct ListSessionsArgs {
     /// List the forks of this session instead of root sessions.
     #[serde(default)]
+    #[arg(long)]
     parent: Option<u64>,
 }
 
 impl ListSessions {
     pub(super) fn definition() -> ToolDefinition {
-        ToolDefinition::for_type::<ListSessionsArgs>(
-            "list_sessions",
-            "List psa sessions on this server with their ids, names, working directories, and creation times. Lists root sessions by default, or the forks of `parent`.",
-            Some(false),
-        )
+        ToolDefinition::for_type::<ListSessionsArgs>("list_sessions", DESCRIPTION, Some(false))
+    }
+}
+
+impl AgentFunction for ListSessions {
+    type Input = ListSessionsArgs;
+    type Output = String;
+
+    fn id(&self) -> ToolId {
+        ToolId::ListSessions
     }
 
-    async fn execute_typed(
+    fn name(&self) -> &'static str {
+        "list_sessions"
+    }
+
+    fn description(&self) -> String {
+        DESCRIPTION.into()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(1)
+    }
+
+    async fn execute(
         &self,
         arguments: ListSessionsArgs,
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
-    ) -> ToolOutput {
+    ) -> Result<String, FunctionError> {
         let current = context.session().id;
         let parent = arguments.parent.map(SessionId);
         let sessions = tokio::select! {
             biased;
-            _ = cancellation.cancelled() => return ToolOutput::error(prompts::tool_interrupted()),
-            result = context.runtime().list_sessions(parent) => match result {
-                Ok(sessions) => sessions,
-                Err(error) => {
-                    return ToolOutput::error(prompts::text(format!("Failed to list sessions: {error}")));
-                }
+            _ = cancellation.cancelled() => return Err(FunctionError::cancelled()),
+            result = context.runtime().list_sessions(parent) => {
+                result.map_err(|error| format!("Failed to list sessions: {error}"))?
             }
         };
 
         if sessions.is_empty() {
-            return ToolOutput::success(prompts::text("No sessions."));
+            return Ok("No sessions.".into());
         }
         let lines: Vec<String> = sessions
             .iter()
@@ -70,34 +90,26 @@ impl ListSessions {
             })
             .collect();
         let listing = lines.join("\n");
-        ToolOutput::success(prompts::text(
-            prompts::truncate_middle(&listing, MAX_OUTPUT_BYTES).into_owned(),
-        ))
+        Ok(prompts::truncate_middle(&listing, MAX_OUTPUT_BYTES).into_owned())
     }
 }
 
-impl Tool for ListSessions {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::ListSessions
-    }
-
-    fn tool_definition(&self) -> ToolDefinition {
-        Self::definition()
-    }
-
+impl ToolSurface for ListSessions {
     fn system_prompt(&self) -> ToolSystemPrompt {
         ToolSystemPrompt {
             tools: Some("List psa sessions, such as to choose one to export".into()),
             rules: Vec::new(),
         }
     }
-
-    fn cancellation_timeout(&self) -> Duration {
-        Duration::from_secs(1)
-    }
-
-    typed_tool_execute!(ListSessionsArgs, execute_typed);
 }
+
+impl CodeModeSurface for ListSessions {
+    fn is_async(&self) -> bool {
+        true
+    }
+}
+
+impl BashSurface for ListSessions {}
 
 #[cfg(test)]
 mod tests {

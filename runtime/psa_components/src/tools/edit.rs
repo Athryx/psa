@@ -1,6 +1,9 @@
-use super::{Tool, ToolOutput, ToolSystemPrompt, file_ops, typed_tool_execute};
-use crate::prompts;
-use llm_api::api::ToolDefinition;
+use super::{ToolSystemPrompt, file_ops};
+use crate::{
+    agent_functions::{AgentFunction, CodeModeSurface, FunctionError, ToolSurface},
+    prompts,
+};
+use psa::api::ToolId;
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, de::Error};
@@ -11,7 +14,7 @@ pub struct Edit;
 
 #[derive(JsonSchema)]
 #[schemars(deny_unknown_fields)]
-struct EditArgs {
+pub struct EditArgs {
     /// Path to the file to edit (relative or absolute)
     path: String,
     /// One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead.
@@ -88,55 +91,65 @@ fn is_single_replacement(value: &serde_json::Value) -> bool {
         && value.get("newText").is_some_and(|value| value.is_string())
 }
 
-impl Edit {
-    async fn execute_typed(
+impl AgentFunction for Edit {
+    type Input = EditArgs;
+    type Output = String;
+
+    fn id(&self) -> ToolId {
+        ToolId::Edit
+    }
+
+    fn name(&self) -> &'static str {
+        "edit"
+    }
+
+    fn description(&self) -> String {
+        "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.".into()
+    }
+
+    fn cancellation_timeout(&self) -> Duration {
+        Duration::from_secs(5)
+    }
+
+    async fn execute(
         &self,
         arguments: EditArgs,
         context: &mut AgentContext<'_>,
         mut cancellation: Cancellation,
-    ) -> ToolOutput {
+    ) -> Result<String, FunctionError> {
         if arguments.edits.is_empty() {
-            return edit_error(
+            return Err(edit_error(
                 "Edit tool input is invalid. edits must contain at least one replacement.",
-            );
+            ));
         }
 
-        let probe = match context.probe() {
-            Ok(probe) => probe,
-            Err(error) => return edit_error(error.to_string()),
-        };
+        let probe = context
+            .probe()
+            .map_err(|error| edit_error(error.to_string()))?;
         let path = tokio::select! {
-            _ = cancellation.cancelled() => return ToolOutput::error(prompts::tool_interrupted()),
-            result = file_ops::resolve_path(probe, &arguments.path, &context.session().working_directory) => match result {
-                Ok(path) => path,
-                Err(error) => return edit_error(error.to_string()),
-            },
+            _ = cancellation.cancelled() => return Err(FunctionError::cancelled()),
+            result = file_ops::resolve_path(probe, &arguments.path, &context.session().working_directory) => {
+                result.map_err(|error| edit_error(error.to_string()))?
+            }
         };
         let _guard = tokio::select! {
-            _ = cancellation.cancelled() => return ToolOutput::error(prompts::tool_interrupted()),
+            _ = cancellation.cancelled() => return Err(FunctionError::cancelled()),
             guard = file_ops::lock_file(context.session().probe_id, &path) => guard,
         };
 
         let bytes = tokio::select! {
-            _ = cancellation.cancelled() => return ToolOutput::error(prompts::tool_interrupted()),
-            result = file_ops::read_bytes(probe, &path) => match result {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    let message = match file_ops::parse_remote_error_code(&error) {
-                        Some(code) => format!("Could not edit file: {}. Error code: {code}.", arguments.path),
-                        None => file_ops::format_io_error(&error, &path, "open"),
-                    };
-                    return edit_error(message);
-                }
-            },
+            _ = cancellation.cancelled() => return Err(FunctionError::cancelled()),
+            result = file_ops::read_bytes(probe, &path) => result.map_err(|error| {
+                edit_error(match file_ops::parse_remote_error_code(&error) {
+                    Some(code) => format!("Could not edit file: {}. Error code: {code}.", arguments.path),
+                    None => file_ops::format_io_error(&error, &path, "open"),
+                })
+            })?,
         };
 
-        let content = match edit_bytes(&bytes, &arguments.edits, &arguments.path) {
-            Ok(content) => content,
-            Err(error) => return edit_error(error),
-        };
+        let content = edit_bytes(&bytes, &arguments.edits, &arguments.path).map_err(edit_error)?;
         if cancellation.is_cancelled() {
-            return ToolOutput::error(prompts::tool_interrupted());
+            return Err(FunctionError::cancelled());
         }
 
         // Keep the shared mutation lock until the write future settles. Forced
@@ -144,33 +157,25 @@ impl Edit {
         // guarantee remote settlement on drop.
         let result = file_ops::write_bytes(probe, &path, content.as_bytes()).await;
         if cancellation.is_cancelled() {
-            return ToolOutput::error(prompts::tool_interrupted());
+            return Err(FunctionError::cancelled());
         }
-        if let Err(error) = result {
-            return edit_error(file_ops::format_io_error(&error, &path, "open"));
-        }
+        result.map_err(|error| edit_error(file_ops::format_io_error(&error, &path, "open")))?;
 
-        ToolOutput::success(prompts::text(format!(
+        Ok(format!(
             "Successfully replaced {} block(s) in {}.",
             arguments.edits.len(),
             arguments.path
-        )))
+        ))
     }
 }
 
-impl Tool for Edit {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::Edit
+impl CodeModeSurface for Edit {
+    fn is_async(&self) -> bool {
+        true
     }
+}
 
-    fn tool_definition(&self) -> ToolDefinition {
-        ToolDefinition::for_type::<EditArgs>(
-            "edit",
-            "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
-            Some(false),
-        )
-    }
-
+impl ToolSurface for Edit {
     fn system_prompt(&self) -> ToolSystemPrompt {
         ToolSystemPrompt {
             tools: Some("Make precise file edits with exact text replacement, including multiple disjoint edits in one call".into()),
@@ -180,20 +185,12 @@ impl Tool for Edit {
             ],
         }
     }
-
-    fn cancellation_timeout(&self) -> Duration {
-        Duration::from_secs(5)
-    }
-
-    typed_tool_execute!(EditArgs, execute_typed);
 }
 
 // Bound tool-authored errors, including arbitrary paths and remote diagnostics.
 // Ordinary Pi errors remain byte-for-byte unchanged within this budget.
-fn edit_error(message: impl AsRef<str>) -> ToolOutput {
-    ToolOutput::error(prompts::text(
-        prompts::truncate_middle(message.as_ref(), 50 * 1024).into_owned(),
-    ))
+fn edit_error(message: impl AsRef<str>) -> FunctionError {
+    FunctionError::failed(prompts::truncate_middle(message.as_ref(), 50 * 1024))
 }
 
 fn normalize_to_lf(text: &str) -> String {
@@ -503,31 +500,24 @@ mod tests {
     fn errors_with_long_unicode_paths_are_byte_bounded() {
         let path = format!("start{}end", "界".repeat(30_000));
         let message = edit_bytes(b"a", &replacements(&[("b", "c")]), &path).unwrap_err();
-        let output = edit_error(&message);
-        let [llm_api::api::ContentBlock::Text(block)] = output.content.as_slice() else {
-            panic!("expected one text block");
-        };
-        assert!(output.error);
-        assert!(block.text.len() <= 50 * 1024);
-        assert!(block.text.contains("[... middle truncated ...]"));
+        let block = edit_error(&message);
+        assert!(block.message.len() <= 50 * 1024);
+        assert!(block.message.contains("[... middle truncated ...]"));
         assert!(
             block
-                .text
+                .message
                 .starts_with("Could not find the exact text in start")
         );
-        assert!(block.text.ends_with(
+        assert!(block.message.ends_with(
             "end. The old text must match exactly including all whitespace and newlines."
         ));
         let short = edit_error("oldText must not be empty in file.");
-        let [llm_api::api::ContentBlock::Text(block)] = short.content.as_slice() else {
-            panic!("expected one text block");
-        };
-        assert_eq!(block.text, "oldText must not be empty in file.");
+        assert_eq!(short.message, "oldText must not be empty in file.");
     }
 
     #[test]
     fn canonical_schema_and_prompt() {
-        let definition = Edit.tool_definition();
+        let definition = crate::tools::Tool::definition(&Edit);
         let schema = serde_json::to_value(&definition.parameters).unwrap();
         assert_eq!(definition.name, "edit");
         assert_eq!(definition.strict, Some(false));
@@ -544,7 +534,7 @@ mod tests {
                 .validate_openai_parameters(definition.strict)
                 .is_ok()
         );
-        assert_eq!(Edit.system_prompt().rules.len(), 1);
+        assert_eq!(crate::tools::Tool::system_prompt(&Edit).rules.len(), 1);
     }
 
     #[test]

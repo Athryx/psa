@@ -1,21 +1,22 @@
 use psa_store::EventRange;
 use std::{collections::HashSet, time::Duration};
 
-use llm_api::api::{ContentBlock, ToolSchema};
-use psa::api::events::{Event, EventId, EventType, ToolResult};
+use llm_api::api::{ContentBlock, ToolDefinition};
+use psa::api::{
+    ToolId,
+    events::{Event, EventId, EventType, ToolResult},
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{
-    CodeModeError, CodeModeFunction, CodeModeFunctionDefinition, CodeModeFunctionResult,
-    typed_codemode_execute,
-};
+use super::{CodeModeError, CodeModeFunction, CodeModeFunctionResult, typed_codemode_execute};
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use psa_store::{PrivateEvent, PrivateEventKind};
 
 const EVENT_PAGE_SIZE: u32 = 128;
 
+/// A low-level function rather than an agent function: it raises `IndexError`.
 pub struct PriorResults;
 
 #[derive(Deserialize, JsonSchema)]
@@ -40,7 +41,7 @@ impl PriorResults {
         if cancellation.is_cancelled() {
             return Err(CodeModeError::runtime("Execution cancelled"));
         }
-        let through = context.projection().last_event_id;
+        let through = EventId(context.agent().next_event_id.0.saturating_sub(1));
         let index = arguments.index;
 
         let event_id = if index >= 0 {
@@ -102,16 +103,20 @@ impl PriorResults {
 }
 
 impl CodeModeFunction for PriorResults {
+    fn id(&self) -> ToolId {
+        ToolId::PriorResults
+    }
+
     fn positional_field(&self) -> Option<&'static str> {
         Some("index")
     }
 
-    fn definition(&self) -> CodeModeFunctionDefinition {
-        CodeModeFunctionDefinition {
-            name: "prior_results".into(),
-            description: "Return the full text output of an earlier codemode call, including errors and any part truncated from what you were shown (saved up to 2M characters). -1 is the latest, 0 the oldest. Not async; do not await.".into(),
-            parameters: ToolSchema::for_type::<PriorResultsArgs>(),
-        }
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::for_type::<PriorResultsArgs>(
+            "prior_results",
+            "Return the full text output of an earlier codemode call, including errors and any part truncated from what you were shown (saved up to 2M characters). -1 is the latest, 0 the oldest. Not async; do not await.",
+            None,
+        )
     }
 
     fn cancellation_timeout(&self) -> Duration {

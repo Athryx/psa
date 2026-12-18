@@ -1,8 +1,11 @@
 //! Runs commands that probes forward from bash sessions.
 
-use super::{BashFunctionContext, BashInvocation, BashOutput, ScopeRegistration};
+use super::{BashCall, BashFunction, BashInvocation, BashOutput, ScopeRegistration};
 use crate::{
-    cancellation::Cancellation, function_calls::recorded_text, runtime_handle::RuntimeHandle,
+    agent_context::{AgentContext, InvocationSnapshot},
+    cancellation::Cancellation,
+    function_calls::{new_function_call_id, recorded_text},
+    runtime_handle::RuntimeHandle,
 };
 use psa::api::{
     ProbeId,
@@ -11,7 +14,7 @@ use psa::api::{
 };
 use psa_shared::probe_transport::{Call, ProbeError};
 use psa_store::{EventBatchItem, NewEvent, PrivateEvent};
-use std::{sync::Arc, time::Instant};
+use std::time::Instant;
 
 /// Largest input a command accepts on stdin.
 const MAX_STDIN_BYTES: usize = 64 * 1024 * 1024;
@@ -72,22 +75,67 @@ pub async fn serve_probe_request(
     };
 
     let started = Instant::now();
-    let invocation = BashInvocation {
-        args: args.clone(),
-        stdin,
+    let tool_call_id = registration.tool_call_id();
+    let snapshot = InvocationSnapshot::load(
+        runtime.database().clone(),
+        registration.agent_id,
+        registration.installed.clone(),
+        tool_call_id.clone(),
+    )
+    .await;
+    let snapshot = match snapshot {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            let event = Event::Error {
+                code: "agent_unavailable".into(),
+                message: format!("{name}: could not load the agent: {error}"),
+            };
+            let _ = call.sender.finish(event).await;
+            return;
+        }
     };
     let probe = match runtime.probes() {
         Some(probes) => probes.handle(probe_id).await.ok(),
         None => None,
     };
-    let context = BashFunctionContext::new(runtime.clone(), probe, Arc::clone(&registration), cwd);
-    let output = run(&context, &registration, &name, invocation, &call).await;
+    let bash_call = BashCall {
+        bash_session: registration.bash_session.clone(),
+        working_directory: cwd,
+    };
+    let function_call_id = new_function_call_id();
+    let mut context = AgentContext::bash_function(snapshot, probe.as_ref(), &runtime, bash_call)
+        .with_function_call_id(function_call_id.clone());
+
+    let invocation = BashInvocation {
+        args: args.clone(),
+        stdin,
+    };
+    let function = registration
+        .functions()
+        .iter()
+        .find(|function| function.definition().name == name)
+        .expect("scope offers the command");
+    let output = run(&mut context, function.as_ref(), invocation, &call).await;
     let duration = started.elapsed();
 
     // State a command staged, such as a read cursor, must be saved before the
     // caller can call again; other calls are recorded without delaying it.
     let private = context.take_staged_private_events();
-    let events = build_events(&registration, name, args, &output, duration, private);
+    let call_event = FunctionCall {
+        surface: FunctionSurface::Bash,
+        tool_call_id,
+        bash_session: Some(registration.bash_session.clone()),
+        function_call_id: Some(function_call_id),
+        function_id: Some(function.id()),
+        name,
+        arguments: serde_json::Value::from(args),
+        output: recorded_text(&output.stdout),
+        error: recorded_text(&output.stderr),
+        exit_code: Some(output.exit_code),
+        failed: output.exit_code != 0,
+        duration,
+    };
+    let events = build_events(call_event, private);
     let delivered = if events.len() > 1 {
         record(runtime.clone(), registration.agent_id, events).await;
         deliver(&call, &output).await
@@ -102,7 +150,10 @@ pub async fn serve_probe_request(
 }
 
 fn offers(scope: &ScopeRegistration, name: &str) -> bool {
-    scope.functions.iter().any(|entry| entry.name() == name)
+    scope
+        .functions()
+        .iter()
+        .any(|function| function.definition().name == name)
 }
 
 async fn read_stdin(call: &mut Call) -> Result<Vec<u8>, String> {
@@ -125,27 +176,20 @@ async fn read_stdin(call: &mut Call) -> Result<Vec<u8>, String> {
 /// Run the command until it finishes or the caller goes away. A cancelled
 /// command gets its cancellation timeout to return.
 async fn run(
-    context: &BashFunctionContext,
-    registration: &ScopeRegistration,
-    name: &str,
+    context: &mut AgentContext<'_>,
+    function: &dyn BashFunction,
     invocation: BashInvocation,
     call: &Call,
 ) -> BashOutput {
-    let entry = registration
-        .functions
-        .iter()
-        .find(|entry| entry.name() == name)
-        .expect("scope offers the command");
-
     let (cancel, cancellation) = Cancellation::channel();
-    let future = entry.function.execute(invocation, context, cancellation);
+    let future = function.execute(invocation, context, cancellation);
     tokio::pin!(future);
     tokio::select! {
         biased;
         output = &mut future => output,
         _ = call.sender.closed() => {
             let _ = cancel.send(());
-            let timeout = entry.function.cancellation_timeout();
+            let timeout = function.cancellation_timeout();
             tokio::time::timeout(timeout, &mut future)
                 .await
                 .unwrap_or_else(|_| BashOutput::failure("command cancelled\n", 130))
@@ -172,26 +216,7 @@ async fn deliver(call: &Call, output: &BashOutput) -> Result<(), ProbeError> {
 }
 
 /// The call's `FunctionCall` event, followed by the private events it staged.
-fn build_events(
-    registration: &ScopeRegistration,
-    name: String,
-    args: Vec<String>,
-    output: &BashOutput,
-    duration: std::time::Duration,
-    private: Vec<PrivateEvent>,
-) -> Vec<EventBatchItem> {
-    let call = FunctionCall {
-        surface: FunctionSurface::Bash,
-        tool_call_id: registration.tool_call_id.clone(),
-        bash_session: Some(registration.bash_session.clone()),
-        name,
-        arguments: serde_json::Value::from(args),
-        output: recorded_text(&output.stdout),
-        error: recorded_text(&output.stderr),
-        exit_code: Some(output.exit_code),
-        failed: output.exit_code != 0,
-        duration,
-    };
+fn build_events(call: FunctionCall, private: Vec<PrivateEvent>) -> Vec<EventBatchItem> {
     std::iter::once(EventBatchItem::Public(NewEvent::new(
         EventType::FunctionCall(call),
     )))

@@ -13,10 +13,10 @@ pub use psa::api::BundleConfig;
 
 use crate::{
     Agent,
-    bash_functions::{BashFunction, BashFunctionEntry},
-    codemode_functions::{CodeModeEntry, CodeModeFunction, CodeModeListing},
+    bash_functions::{BashFunction, BashFunctions},
+    codemode_functions::{CodeModeFunction, CodeModeFunctions, CodeModeListing, HelpOnly},
     hooks::{CommandHook, DynHook, Hook, Hooks},
-    tools::{DynTool, Tool, ToolId, Tools},
+    tools::{Tool, ToolId, Tools},
 };
 
 use futures_util::future::BoxFuture;
@@ -101,85 +101,71 @@ struct InstallMark {
 /// Accepts concrete instances, preserving shared handles constructed by a bundle.
 #[derive(Default)]
 pub struct Installer {
-    tools: Vec<Box<dyn DynTool>>,
-    codemode_functions: Vec<CodeModeEntry>,
-    bash_functions: Vec<BashFunctionEntry>,
+    tools: Vec<Box<dyn Tool>>,
+    codemode_functions: Vec<Box<dyn CodeModeFunction>>,
+    bash_functions: Vec<Box<dyn BashFunction>>,
     /// Set by the bundle that runs bash sessions when it exposes commands.
     exposes_bash_functions: bool,
     hooks: Hooks,
 }
 
 impl Installer {
-    pub fn add_tool(&mut self, tool: impl Tool + 'static) -> Result<(), InstallError> {
-        self.add_dyn_tool(Box::new(tool))
-    }
-
-    pub fn add_dyn_tool(&mut self, tool: Box<dyn DynTool>) -> Result<(), InstallError> {
-        let id = tool.id();
-        let name = tool.tool_definition().name;
-        for installed in &self.tools {
-            if installed.id() == id {
-                return Err(InstallError::new(format!("duplicate tool ID: {id:?}")));
-            }
-            if installed.tool_definition().name == name {
-                return Err(InstallError::new(format!(
-                    "duplicate tool API name: {name}"
-                )));
-            }
-        }
-        self.tools.push(tool);
+    /// Register a model-facing tool. IDs and API names are unique among tools.
+    pub fn add_tool(&mut self, tool: impl Tool) -> Result<(), InstallError> {
+        let definition = tool.definition();
+        require_unique(
+            "tool",
+            tool.id(),
+            &definition.name,
+            self.tools
+                .iter()
+                .map(|tool| (tool.id(), tool.definition().name)),
+        )?;
+        self.tools.push(Box::new(tool));
         Ok(())
     }
 
-    /// Register an internal function independently of model-facing tool names,
-    /// with its stub listed in the system prompt.
+    /// Register a CodeMode function with its stub listed in the system prompt.
+    /// IDs and names are unique among CodeMode functions.
     pub fn add_codemode_function(
         &mut self,
         function: impl CodeModeFunction,
     ) -> Result<(), InstallError> {
-        self.register_codemode_function(Box::new(function), CodeModeListing::SystemPrompt)
+        self.register_codemode_function(Box::new(function))
     }
 
-    /// Register an internal function whose stub is returned only by `help`,
+    /// Register a CodeMode function whose stub is returned only by `help`,
     /// keeping rarely used functions out of the system prompt.
     pub fn add_help_only_codemode_function(
         &mut self,
         function: impl CodeModeFunction,
     ) -> Result<(), InstallError> {
-        self.register_codemode_function(Box::new(function), CodeModeListing::HelpOnly)
+        self.register_codemode_function(Box::new(HelpOnly(Box::new(function))))
     }
 
     fn register_codemode_function(
         &mut self,
         function: Box<dyn CodeModeFunction>,
-        listing: CodeModeListing,
     ) -> Result<(), InstallError> {
-        if let Some(
-            ToolId::CodeMode
-            | ToolId::ResetCodeMode
-            | ToolId::SetGoal
-            | ToolId::SetGoalStatus
-            | ToolId::RecordResult,
-        ) = function.tool_id()
+        if let ToolId::CodeMode
+        | ToolId::ResetCodeMode
+        | ToolId::SetGoal
+        | ToolId::SetGoalStatus
+        | ToolId::RecordResult = function.id()
         {
             return Err(InstallError::new(
                 "codemode cannot expose codemode, reset_codemode, goal, or result tools",
             ));
         }
-
-        let name = function.definition().name;
-        if self
-            .codemode_functions
-            .iter()
-            .any(|existing| existing.function.definition().name == name)
-        {
-            return Err(InstallError::new(format!(
-                "duplicate codemode function name: {name}"
-            )));
-        }
-
-        self.codemode_functions
-            .push(CodeModeEntry { function, listing });
+        require_unique(
+            "codemode function",
+            function.id(),
+            &function.definition().name,
+            self.codemode_functions
+                .iter()
+                .map(|function| (function.id(), function.definition().name)),
+        )?;
+        self.codemode_functions.push(function);
         Ok(())
     }
 
@@ -191,7 +177,8 @@ impl Installer {
     }
 
     /// Register a command for the agent's bash sessions. It is kept only if
-    /// some bundle calls [`Self::expose_bash_functions`].
+    /// some bundle calls [`Self::expose_bash_functions`]. IDs and names are
+    /// unique among commands.
     pub fn add_bash_function(&mut self, function: impl BashFunction) -> Result<(), InstallError> {
         let name = function.definition().name;
         if !api::probes::CliScope::is_valid_command(&name) {
@@ -199,15 +186,15 @@ impl Installer {
                 "invalid bash function name: {name:?}"
             )));
         }
-        if self.bash_functions.iter().any(|entry| entry.name() == name) {
-            return Err(InstallError::new(format!(
-                "duplicate bash function name: {name}"
-            )));
-        }
-
-        self.bash_functions.push(BashFunctionEntry {
-            function: Box::new(function),
-        });
+        require_unique(
+            "bash function",
+            function.id(),
+            &name,
+            self.bash_functions
+                .iter()
+                .map(|function| (function.id(), function.definition().name)),
+        )?;
+        self.bash_functions.push(Box::new(function));
         Ok(())
     }
 
@@ -234,7 +221,7 @@ impl Installer {
         let tools = self.tools[mark.tools..]
             .iter()
             .map(|tool| {
-                let definition = tool.tool_definition();
+                let definition = tool.definition();
                 api::InstalledTool {
                     id: tool.id(),
                     name: definition.name,
@@ -268,20 +255,20 @@ impl Installer {
 
         let codemode_functions = self.codemode_functions[mark.codemode_functions..]
             .iter()
-            .map(|entry| {
-                let definition = entry.function.definition();
+            .map(|function| {
+                let definition = function.definition();
                 api::InstalledCodeModeFunction {
                     name: definition.name,
                     description: definition.description,
-                    help_only: matches!(entry.listing, CodeModeListing::HelpOnly),
+                    help_only: function.listing() == CodeModeListing::HelpOnly,
                 }
             })
             .collect();
 
         let bash_functions = self.bash_functions[mark.bash_functions..]
             .iter()
-            .map(|entry| {
-                let definition = entry.function.definition();
+            .map(|function| {
+                let definition = function.definition();
                 api::InstalledBashFunction {
                     name: definition.name,
                     summary: definition.summary,
@@ -298,15 +285,15 @@ impl Installer {
         }
     }
 
-    pub fn tools(&self) -> &[Box<dyn DynTool>] {
+    pub fn tools(&self) -> &[Box<dyn Tool>] {
         &self.tools
     }
 
-    pub fn codemode_functions(&self) -> &[CodeModeEntry] {
+    pub fn codemode_functions(&self) -> &[Box<dyn CodeModeFunction>] {
         &self.codemode_functions
     }
 
-    pub fn bash_functions(&self) -> &[BashFunctionEntry] {
+    pub fn bash_functions(&self) -> &[Box<dyn BashFunction>] {
         &self.bash_functions
     }
 
@@ -316,8 +303,14 @@ impl Installer {
 
     /// Test seam: remove the registered tools, to register them elsewhere.
     #[doc(hidden)]
-    pub fn take_tools(&mut self) -> Vec<Box<dyn DynTool>> {
+    pub fn take_tools(&mut self) -> Vec<Box<dyn Tool>> {
         std::mem::take(&mut self.tools)
+    }
+
+    /// Test seam: remove the registered CodeMode functions.
+    #[doc(hidden)]
+    pub fn take_codemode_functions(&mut self) -> Vec<Box<dyn CodeModeFunction>> {
+        std::mem::take(&mut self.codemode_functions)
     }
 
     /// Hooks are intentionally not deduplicated, even within one stage.
@@ -340,11 +333,31 @@ impl Installer {
     }
 }
 
+/// Refuse a registration whose ID or name an earlier one on the same surface has.
+fn require_unique(
+    surface: &str,
+    id: ToolId,
+    name: &str,
+    installed: impl IntoIterator<Item = (ToolId, String)>,
+) -> Result<(), InstallError> {
+    for (installed_id, installed_name) in installed {
+        if installed_id == id {
+            return Err(InstallError::new(format!("duplicate {surface} ID: {id:?}")));
+        }
+        if installed_name == name {
+            return Err(InstallError::new(format!(
+                "duplicate {surface} name: {name}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct InstalledComponents {
     pub tools: Tools,
-    pub codemode_functions: Arc<[CodeModeEntry]>,
-    pub bash_functions: Arc<[BashFunctionEntry]>,
+    pub codemode_functions: CodeModeFunctions,
+    pub bash_functions: BashFunctions,
     pub hooks: Hooks,
     bundles: Vec<Box<dyn DynBundle>>,
     /// What each bundle installed, for clients inspecting the agent.

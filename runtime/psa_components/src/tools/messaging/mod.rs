@@ -4,7 +4,7 @@ mod send_message;
 pub use post_message::PostMessage;
 pub use send_message::SendMessage;
 
-use crate::{bundles::messaging::SessionMessaging, prompts, tools::ToolOutput};
+use crate::{agent_functions::FunctionError, bundles::messaging::SessionMessaging, prompts};
 use psa::api::{AgentId, events::AgentMessageLink};
 use psa_agents::{Agent, agent_context::AgentContext};
 
@@ -53,28 +53,25 @@ pub(crate) fn require_messaging(
     Ok(handle.clone())
 }
 
-/// Like [`format_tool_output`], recording the delivered message for clients
-/// without showing its IDs to the model.
-pub(crate) fn format_delivery_output(
-    result: Result<(String, AgentMessageLink), String>,
-) -> ToolOutput {
-    match result {
-        Ok((text, delivery)) => {
-            let mut output = format_tool_output(Ok(text));
-            output.delivery = Some(delivery);
-            output
+/// Record the messages a call delivered, for clients to link; the model never
+/// sees their IDs. The messages were sent either way, so a failure to record
+/// is only logged.
+pub(crate) async fn record_deliveries(
+    context: &mut AgentContext<'_>,
+    links: Vec<AgentMessageLink>,
+) {
+    for link in links {
+        if let Err(error) = context.record_delivery(link).await {
+            tracing::warn!(%error, "could not record a delivered message");
         }
-        Err(error) => format_tool_output(Err(error)),
     }
 }
 
-pub(crate) fn format_tool_output(result: Result<String, String>) -> ToolOutput {
-    match result {
-        Ok(text) => ToolOutput::success(prompts::text(
-            prompts::truncate_middle(&text, 50 * 1024).into_owned(),
-        )),
-        Err(error) => ToolOutput::error(prompts::text(
-            prompts::truncate_middle(&error, 50 * 1024).into_owned(),
-        )),
-    }
+/// A messaging result as an agent function returns it, middle-truncated to
+/// 50 KiB.
+pub(crate) fn bound_result(result: Result<String, String>) -> Result<String, FunctionError> {
+    let bound = |text: String| prompts::truncate_middle(&text, 50 * 1024).into_owned();
+    result
+        .map(bound)
+        .map_err(|error| FunctionError::failed(bound(error)))
 }

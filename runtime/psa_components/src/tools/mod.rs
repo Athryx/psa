@@ -53,18 +53,26 @@ use llm_api::api::ToolDefinition;
 
 /// Configuration-independent metadata. Dynamic tools require their installed
 /// instance to supply the actual schema; no permissive placeholder is returned.
+/// `None` also for functions that are not tools.
 pub fn tool_definition(id: ToolId) -> Option<ToolDefinition> {
     Some(match id {
-        ToolId::RecordResult => return None,
+        ToolId::RecordResult
+        | ToolId::BoardMessages
+        | ToolId::NewBoardMessages
+        | ToolId::Decide
+        | ToolId::ListDecisionModels
+        | ToolId::CodeModeHelp
+        | ToolId::PriorResults
+        | ToolId::PsaHelp => return None,
         ToolId::AskQuestion => AskQuestion::definition(),
         ToolId::CodeMode => CodeMode::definition(),
         ToolId::ResetCodeMode => ResetCodeMode::definition(),
-        ToolId::Read => psa_agents::tools::Tool::tool_definition(&Read),
-        ToolId::Edit => psa_agents::tools::Tool::tool_definition(&Edit),
-        ToolId::Write => psa_agents::tools::Tool::tool_definition(&Write),
-        ToolId::Ls => psa_agents::tools::Tool::tool_definition(&Ls),
-        ToolId::Grep => psa_agents::tools::Tool::tool_definition(&Grep),
-        ToolId::Find => psa_agents::tools::Tool::tool_definition(&Find),
+        ToolId::Read => psa_agents::tools::Tool::definition(&Read),
+        ToolId::Edit => psa_agents::tools::Tool::definition(&Edit),
+        ToolId::Write => psa_agents::tools::Tool::definition(&Write),
+        ToolId::Ls => psa_agents::tools::Tool::definition(&Ls),
+        ToolId::Grep => psa_agents::tools::Tool::definition(&Grep),
+        ToolId::Find => psa_agents::tools::Tool::definition(&Find),
         ToolId::Bash => Bash::definition(),
         ToolId::InteractBash => InteractBash::definition(),
         ToolId::CloseBash => CloseBash::definition(),

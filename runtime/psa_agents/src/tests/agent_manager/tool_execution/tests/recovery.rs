@@ -3,17 +3,15 @@ use psa_store::NewEvent;
 use std::panic::AssertUnwindSafe;
 
 #[tokio::test]
-async fn batch_snapshots_share_the_base_projection_and_saves_replace_only_the_writer() {
+async fn saves_replace_only_the_writers_snapshot() {
     let fixture = Fixture::new().await;
     let mut state = fixture.state(Vec::new(), &[]).await;
     let snapshot = state.invocation_snapshot();
     let peer_snapshot = snapshot.clone();
-    assert!(Arc::ptr_eq(&snapshot.projection, &peer_snapshot.projection));
-    let original = snapshot.projection.last_event_id;
     let probe = fixture.probes.handle(state.session.probe_id).await.unwrap();
     let mut writer = AgentContext::invocation(snapshot, &probe, &fixture.runtime.handle);
     let peer = AgentContext::invocation(peer_snapshot, &probe, &fixture.runtime.handle);
-    assert!(std::ptr::eq(writer.projection(), peer.projection()));
+    let original = head(&writer);
 
     let events = [NewEvent::new(EventType::Log(Log {
         error: false,
@@ -26,9 +24,44 @@ async fn batch_snapshots_share_the_base_projection_and_saves_replace_only_the_wr
         state.drain_invocation_saves().await.unwrap();
         save.await.unwrap();
     }
-    assert_eq!(peer.projection().last_event_id, original);
-    assert_eq!(writer.projection().last_event_id.0, original.0 + 1);
-    assert!(!std::ptr::eq(writer.projection(), peer.projection()));
+    assert_eq!(head(&peer), original);
+    assert_eq!(head(&writer).0, original.0 + 1);
+    drop(writer);
+    drop(peer);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn refresh_shows_what_other_invocations_saved() {
+    let fixture = Fixture::new().await;
+    let mut state = fixture.state(Vec::new(), &[]).await;
+    let snapshot = state.invocation_snapshot();
+    let probe = fixture.probes.handle(state.session.probe_id).await.unwrap();
+    let mut writer = AgentContext::invocation(snapshot.clone(), &probe, &fixture.runtime.handle);
+    let mut peer = AgentContext::invocation(snapshot, &probe, &fixture.runtime.handle);
+
+    let events = [NewEvent::new(EventType::Log(Log {
+        error: false,
+        message: "seen by the peer after it refreshes".into(),
+    }))];
+    {
+        let save = writer.save_events(&events);
+        tokio::pin!(save);
+        assert!(futures_util::poll!(&mut save).is_pending());
+        state.drain_invocation_saves().await.unwrap();
+        save.await.unwrap();
+    }
+    assert_ne!(head(&peer), head(&writer));
+
+    {
+        let refresh = peer.refresh();
+        tokio::pin!(refresh);
+        assert!(futures_util::poll!(&mut refresh).is_pending());
+        state.drain_invocation_saves().await.unwrap();
+        refresh.await.unwrap();
+    }
+    assert_eq!(head(&peer), head(&writer));
+    assert_eq!(peer.agent().next_event_id, writer.agent().next_event_id);
     drop(writer);
     drop(peer);
     fixture.close().await;
@@ -42,7 +75,7 @@ async fn sequential_barriers_include_preceding_immediate_error_results() {
     release.add_permits(1);
     let state = fixture
         .state(
-            vec![Box::new(sequential) as Box<dyn crate::tools::DynTool>],
+            vec![Box::new(sequential) as Box<dyn crate::tools::Tool>],
             &[
                 ("unknown", "absent", serde_json::json!({})),
                 (
@@ -88,8 +121,8 @@ async fn each_invocation_has_its_own_cancellation_grace_period() {
     let state = fixture
         .state(
             vec![
-                Box::new(fast) as Box<dyn crate::tools::DynTool>,
-                Box::new(slow) as Box<dyn crate::tools::DynTool>,
+                Box::new(fast) as Box<dyn crate::tools::Tool>,
+                Box::new(slow) as Box<dyn crate::tools::Tool>,
             ],
             &[
                 ("fast", "parallel", serde_json::json!({"label":"fast"})),
@@ -128,7 +161,7 @@ async fn enqueued_saves_survive_a_sibling_panic_before_mailbox_handling() {
     };
     let mut state = fixture
         .state(
-            vec![Box::new(parallel) as Box<dyn crate::tools::DynTool>],
+            vec![Box::new(parallel) as Box<dyn crate::tools::Tool>],
             &[
                 (
                     "save",
@@ -190,7 +223,7 @@ async fn timed_out_save_waiter_does_not_cancel_its_enqueued_commit() {
     };
     let state = fixture
         .state(
-            vec![Box::new(parallel) as Box<dyn crate::tools::DynTool>],
+            vec![Box::new(parallel) as Box<dyn crate::tools::Tool>],
             &[
                 (
                     "save",
@@ -253,7 +286,7 @@ async fn malformed_unknown_incomplete_and_typed_invalid_calls_each_get_one_resul
     release.add_permits(1);
     let mut state = fixture
         .state(
-            vec![Box::new(parallel) as Box<dyn crate::tools::DynTool>],
+            vec![Box::new(parallel) as Box<dyn crate::tools::Tool>],
             &[("valid", "parallel", serde_json::json!({"label":"valid"}))],
         )
         .await;

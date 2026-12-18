@@ -494,3 +494,59 @@ fn duplicate_call_ids_are_renamed_before_persisting() {
 
     assert_eq!(ids(&items), ["a~3", "b", "b~2", "c"]);
 }
+
+#[tokio::test]
+async fn saves_from_outside_the_loop_are_applied_while_the_worker_waits() {
+    let fixture = testing::Fixture::new().await;
+    let mut state = fixture.state(Vec::new(), &[]).await;
+    let saves = state.save_handle();
+    let (_controls, mut received) = actors::unbounded_channel();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let before = state.agent.next_event_id;
+
+    // The awaited work only finishes once the save has been answered.
+    let saver = tokio::spawn(async move {
+        let log = NewEvent::new(EventType::Log(Log {
+            error: false,
+            message: "saved during inference".into(),
+        }));
+        let saved = saves
+            .request(|reply| tool_execution::SaveRequest {
+                events: vec![EventBatchItem::Public(log)],
+                reply,
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = release.send(());
+        saved.events
+    });
+    let output = tokio::time::timeout(
+        Duration::from_secs(5),
+        state.wait_saving(&mut received, async { released.await.is_ok() }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(output, Some(true));
+    let events = saver.await.unwrap();
+    assert_eq!(events[0].id, before);
+    assert_eq!(state.agent.next_event_id.0, before.0 + 1);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn an_interrupt_ends_the_wait() {
+    let fixture = testing::Fixture::new().await;
+    let mut state = fixture.state(Vec::new(), &[]).await;
+    let (controls, mut received) = actors::unbounded_channel();
+    controls.send(AgentManagerMessage::Interrupt).unwrap();
+
+    let output = state
+        .wait_saving(&mut received, std::future::pending::<()>())
+        .await
+        .unwrap();
+    assert!(output.is_none());
+    fixture.close().await;
+}

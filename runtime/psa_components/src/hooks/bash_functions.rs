@@ -28,7 +28,10 @@ impl Hook for BashFunctionsHook {
             return Ok(());
         }
         let functions = context.bash_functions();
-        if !functions.iter().any(|entry| entry.name() != PSA_HELP) {
+        if !functions
+            .iter()
+            .any(|function| function.definition().name != PSA_HELP)
+        {
             return Ok(());
         }
 

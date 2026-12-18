@@ -18,7 +18,7 @@ use std::{
 };
 
 /// A model the agent may pass to a decision call.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct DecisionModelEntry {
     /// The slug to pass as the model.
     pub(crate) model: String,
@@ -27,7 +27,7 @@ pub(crate) struct DecisionModelEntry {
     pub(crate) details: Option<DecisionModelDetails>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct DecisionModelDetails {
     pub(crate) name: String,
     pub(crate) context_window: Option<u64>,

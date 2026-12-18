@@ -1,10 +1,18 @@
 use super::*;
-use crate::{agent_manager::testing::Fixture, probes::fake_probe::duplex, test_support};
+use crate::{
+    AgentError, AgentState,
+    agent_context::{AgentContext, InstalledFunctions, InvocationSnapshot},
+    agent_manager::testing::Fixture,
+    probes::fake_probe::duplex,
+    publication::status_event,
+    test_support,
+};
 use psa::api::{
-    events::{EventType, FunctionSurface},
+    events::{EventType, FunctionSurface, Log},
     probes::Operation,
 };
 use psa_shared::probe_transport::{ProbeError, Side, spawn_connection};
+use psa_store::{NewEvent, PrivateEvent, PrivateEventKind};
 use std::sync::Arc;
 
 #[derive(clap::Args)]
@@ -23,7 +31,7 @@ impl Repeat {
         &self,
         arguments: RepeatArgs,
         stdin: Option<Vec<u8>>,
-        _context: &BashFunctionContext,
+        _context: &mut AgentContext<'_>,
         _cancellation: Cancellation,
     ) -> Result<Json<Vec<String>>, CommandError> {
         if arguments.word == "fail" {
@@ -38,10 +46,15 @@ impl Repeat {
 }
 
 impl BashFunction for Repeat {
+    fn id(&self) -> ToolId {
+        ToolId::PsaHelp
+    }
+
     fn definition(&self) -> BashFunctionDefinition {
         BashFunctionDefinition {
             name: "repeat".into(),
             summary: "Repeat a word".into(),
+            description: String::new(),
         }
     }
 
@@ -49,7 +62,29 @@ impl BashFunction for Repeat {
         Duration::from_secs(1)
     }
 
-    typed_bash_execute!(RepeatArgs, Json<Vec<String>>, execute_typed);
+    // Written out rather than as an agent function: it fails with its own
+    // exit code and stderr.
+    fn execute<'a>(
+        &'a self,
+        invocation: BashInvocation,
+        context: &'a mut AgentContext<'_>,
+        cancellation: Cancellation,
+    ) -> BoxFuture<'a, BashOutput> {
+        Box::pin(async move {
+            let definition = self.definition();
+            let (arguments, format) = match parse_command_line::<RepeatArgs, Json<Vec<String>>>(
+                &definition,
+                &invocation.args,
+            ) {
+                Ok(parsed) => parsed,
+                Err(output) => return output,
+            };
+            let result = self
+                .execute_typed(arguments, invocation.stdin, context, cancellation)
+                .await;
+            render_command_result(result, format)
+        })
+    }
 }
 
 fn definition() -> BashFunctionDefinition {
@@ -140,11 +175,13 @@ fn registration(
         agent_id,
         session_id,
         bash_session: "bash1".into(),
-        tool_call_id: Some("call-1".into()),
-        functions: Arc::from(vec![BashFunctionEntry {
-            function: Box::new(Repeat),
-        }]),
+        tool_call_id: std::sync::Mutex::new(Some("call-1".into())),
+        installed: bash_only(vec![Box::new(Repeat)]),
     }
+}
+
+fn bash_only(functions: Vec<Box<dyn BashFunction>>) -> InstalledFunctions {
+    InstalledFunctions::new(Arc::default(), Arc::default(), Arc::from(functions))
 }
 
 #[tokio::test]
@@ -217,6 +254,10 @@ async fn invocations_run_outside_the_agent_loop_and_are_recorded() {
         "[\"hi\",\"piped\"]\n"
     );
 
+    // A later bash tool call on the session takes over later commands.
+    runtime
+        .bash_scopes()
+        .update_tool_call_id(agent_id, "bash1", Some("call-2".into()));
     let call = probe
         .start(invoke("repeat", &["fail"], false))
         .await
@@ -257,8 +298,12 @@ async fn invocations_run_outside_the_agent_loop_and_are_recorded() {
     assert_eq!(succeeded.bash_session.as_deref(), Some("bash1"));
     assert_eq!(succeeded.arguments, serde_json::json!(["hi", "--json"]));
     assert_eq!(succeeded.exit_code, Some(0));
+    assert_eq!(succeeded.function_id, Some(psa::api::ToolId::PsaHelp));
     let failed = calls.iter().find(|call| call.failed).unwrap();
     assert_eq!(failed.error, "refused\n");
+    assert_eq!(failed.tool_call_id.as_deref(), Some("call-2"));
+    assert!(succeeded.function_call_id.is_some());
+    assert_ne!(succeeded.function_call_id, failed.function_call_id);
 
     // A process that is not in a registered scope sees the same answer.
     drop(guard);
@@ -284,10 +329,14 @@ async fn invocations_run_outside_the_agent_loop_and_are_recorded() {
 async fn caller_disconnect_cancels_the_command() {
     struct Hang(tokio::sync::mpsc::UnboundedSender<&'static str>);
     impl BashFunction for Hang {
+        fn id(&self) -> ToolId {
+            ToolId::PsaHelp
+        }
         fn definition(&self) -> BashFunctionDefinition {
             BashFunctionDefinition {
                 name: "hang".into(),
                 summary: "Wait until cancelled".into(),
+                description: String::new(),
             }
         }
         fn cancellation_timeout(&self) -> Duration {
@@ -296,7 +345,7 @@ async fn caller_disconnect_cancels_the_command() {
         fn execute<'a>(
             &'a self,
             _invocation: BashInvocation,
-            _context: &'a BashFunctionContext,
+            _context: &'a mut AgentContext<'_>,
             mut cancellation: Cancellation,
         ) -> BoxFuture<'a, BashOutput> {
             Box::pin(async move {
@@ -314,9 +363,7 @@ async fn caller_disconnect_cancels_the_command() {
     let probe_id = state.session().probe_id;
     let (events, mut observed) = tokio::sync::mpsc::unbounded_channel();
     let mut scope = registration(probe_id, state.agent().id, state.session().id);
-    scope.functions = Arc::from(vec![BashFunctionEntry {
-        function: Box::new(Hang(events)),
-    }]);
+    scope.installed = bash_only(vec![Box::new(Hang(events))]);
     let guard = runtime.bash_scopes().register(scope);
 
     let (server_end, probe_end) = duplex();
@@ -342,4 +389,56 @@ async fn caller_disconnect_cancels_the_command() {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn contexts_see_their_own_saves_and_cannot_change_the_agent_status() {
+    let fixture = Fixture::new().await;
+    let state = fixture.state(vec![], &[]).await;
+    let runtime = fixture.runtime.handle.clone();
+    let snapshot = InvocationSnapshot::load(
+        runtime.database().clone(),
+        state.agent().id,
+        bash_only(Vec::new()),
+        Some("call-1".into()),
+    )
+    .await
+    .unwrap();
+    let call = BashCall {
+        bash_session: "bash1".into(),
+        working_directory: "/work".into(),
+    };
+    let mut context = AgentContext::bash_function(snapshot, None, &runtime, call);
+    assert_eq!(context.tool_call_id(), Some("call-1"));
+    assert_eq!(context.bash_call().unwrap().bash_session, "bash1");
+    // Found from the markers without replaying the transcript.
+    assert!(context.model_config().is_some());
+    assert_eq!(context.model_config(), state.context().model_config());
+    let before = context.agent().next_event_id;
+
+    // The agent is idle, so the supervisor appends directly.
+    let log = NewEvent::new(EventType::Log(Log {
+        error: false,
+        message: "from a bash function".into(),
+    }));
+    context.save_events(&[log]).await.unwrap();
+    assert_eq!(context.agent().next_event_id.0, before.0 + 1);
+
+    let error = context
+        .save_events(&[status_event(AgentState::Idle)])
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AgentError::InvalidEvents(_)));
+    assert_eq!(context.agent().next_event_id.0, before.0 + 1);
+
+    context
+        .stage_private_event(PrivateEvent::BoardCursor(7))
+        .unwrap();
+    let staged = context
+        .load_latest_private_event(PrivateEventKind::BoardCursor)
+        .await
+        .unwrap();
+    assert!(matches!(staged, Some(PrivateEvent::BoardCursor(7))));
+    drop(context);
+    fixture.close().await;
 }

@@ -68,7 +68,7 @@ impl Tool for RecordResult {
         psa::api::ToolId::RecordResult
     }
 
-    fn tool_definition(&self) -> ToolDefinition {
+    fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "record_result".into(),
             description: "Record the final structured result using arguments that match this tool's configured schema. Submit the result object itself, without an extra wrapper. A valid result ends the current run; validation errors leave it running so you can correct the result.".into(),
@@ -127,7 +127,7 @@ mod tests {
             "additionalProperties":false
         });
         let tool = tool(schema.clone());
-        let definition = tool.tool_definition();
+        let definition = tool.definition();
         assert_eq!(definition.name, "record_result");
         assert_eq!(definition.parameters.as_value(), &schema);
         assert_eq!(definition.strict, Some(false));

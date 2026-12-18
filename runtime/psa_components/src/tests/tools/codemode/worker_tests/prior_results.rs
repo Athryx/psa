@@ -492,7 +492,7 @@ async fn real_worker_prior_results_is_synchronous_archived_and_restart_safe() {
     let engine = Arc::new(MontyEngine::new(binary.clone()));
     let mut state = fixture
         .state(
-            vec![Box::new(CodeMode::new(engine.clone())) as Box<dyn crate::tools::DynTool>],
+            vec![Box::new(CodeMode::new(engine.clone())) as Box<dyn crate::tools::Tool>],
             &[],
         )
         .await;
@@ -567,7 +567,7 @@ async fn real_worker_prior_results_is_synchronous_archived_and_restart_safe() {
     engine.close().await;
     let restarted = Arc::new(MontyEngine::new(binary));
     state.set_tools(
-        vec![Box::new(CodeMode::new(restarted.clone())) as Box<dyn crate::tools::DynTool>].into(),
+        vec![Box::new(CodeMode::new(restarted.clone())) as Box<dyn crate::tools::Tool>].into(),
     );
     state = invoke(
         &fixture,

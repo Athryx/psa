@@ -117,7 +117,7 @@ async fn real_worker_shares_bash_sessions_in_both_directions() {
             NewEvent::new(EventType::ToolDefinition(
                 psa::api::events::ToolDefinition {
                     id: tool.id(),
-                    definition: tool.tool_definition(),
+                    definition: tool.definition(),
                 },
             ))
         })

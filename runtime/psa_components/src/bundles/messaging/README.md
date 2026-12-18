@@ -6,7 +6,9 @@ DirectMessages, and MessageBoard bundles. It tracks which agents are running so
 message can arrive, and it sends child completion reports. Any tool that
 delivers a message holds `begin_operation()` while sending and calls
 `note_delivery(recipient)` for each recipient, so a waiting agent is not told
-"no message can arrive" while a delivery is in flight.
+"no message can arrive" while a delivery is in flight. It then records each
+delivered message with `context.record_delivery(link)`, a `MessageDelivered`
+event that lets clients link the sending call to the received message.
 
 - DirectMessages: `send_message`, a private steering message to one agent by name.
 - MessageBoard: `post_message` stores a numbered post in the session's board

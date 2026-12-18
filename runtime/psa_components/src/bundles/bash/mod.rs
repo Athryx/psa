@@ -13,18 +13,17 @@ mod state;
 
 use crate::{
     bash_functions::{PSA_HELP, PsaHelp},
-    codemode_functions::ToolFunction,
     hooks::BashFunctionsHook,
 };
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 use super::{Bundle, CleanupError, HookStage, InstallError, Installer};
 use crate::tools;
 use psa::api::{AgentId, ProbeId, SessionId};
 use psa_agents::{
     Agent,
-    agent_context::AgentContext,
-    bash_functions::{BashFunctionEntry, BashScopes, ScopeGuard, ScopeRegistration},
+    agent_context::{AgentContext, InstalledFunctions},
+    bash_functions::{BashScopes, ScopeGuard, ScopeRegistration},
     cancellation::Cancellation,
     probes::ProbeHandle,
 };
@@ -95,14 +94,17 @@ pub struct SessionCommands {
     agent_id: AgentId,
     session_id: SessionId,
     tool_call_id: Option<String>,
-    functions: Arc<[BashFunctionEntry]>,
+    installed: InstalledFunctions,
 }
 
 impl SessionCommands {
     /// The agent's commands, unless `psa-help` is all it has.
     pub fn for_agent(context: &AgentContext<'_>) -> Option<Self> {
         let functions = context.bash_functions();
-        if !functions.iter().any(|entry| entry.name() != PSA_HELP) {
+        if !functions
+            .iter()
+            .any(|function| function.definition().name != PSA_HELP)
+        {
             return None;
         }
         Some(Self {
@@ -111,7 +113,7 @@ impl SessionCommands {
             agent_id: context.agent().id,
             session_id: context.session().id,
             tool_call_id: context.tool_call_id().map(str::to_owned),
-            functions: Arc::clone(functions),
+            installed: context.installed_functions(),
         })
     }
 
@@ -121,8 +123,8 @@ impl SessionCommands {
             agent_id: self.agent_id,
             session_id: self.session_id,
             bash_session,
-            tool_call_id: self.tool_call_id,
-            functions: self.functions,
+            tool_call_id: std::sync::Mutex::new(self.tool_call_id),
+            installed: self.installed,
         })
     }
 }
@@ -173,13 +175,9 @@ impl Bundle for BashBundle {
         installer.add_tool(tools::Bash::with_handle(handle.clone()))?;
         installer.add_tool(tools::InteractBash::with_handle(handle.clone()))?;
         installer.add_tool(tools::CloseBash::with_handle(handle.clone()))?;
-        installer
-            .add_codemode_function(ToolFunction::new(tools::Bash::with_handle(handle.clone())))?;
-        installer.add_codemode_function(ToolFunction::new(tools::InteractBash::with_handle(
-            handle.clone(),
-        )))?;
-        installer
-            .add_codemode_function(ToolFunction::new(tools::CloseBash::with_handle(handle)))?;
+        installer.add_codemode_function(tools::Bash::with_handle(handle.clone()))?;
+        installer.add_codemode_function(tools::InteractBash::with_handle(handle.clone()))?;
+        installer.add_codemode_function(tools::CloseBash::with_handle(handle))?;
         if !self.functions {
             return Ok(());
         }

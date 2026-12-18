@@ -2,12 +2,17 @@
 
 use super::*;
 use crate::{
+    agent_functions::{BoardMessages, Decide, ListDecisionModels, NewBoardMessages},
+    tools::PostMessage,
+};
+use crate::{
     bundles::session::SessionBundleResources,
     codemode_functions::decision_tests::{access, fake_endpoint, fixed, response_body},
 };
 use psa::api::{AgentId, SessionId, events::EventType, probes::Operation};
 use psa_agents::{
     NewAgent,
+    agent_context::InstalledFunctions,
     agent_manager::testing::Fixture,
     bash_functions::{ScopeGuard, ScopeRegistration, serve_probe_request},
     probes::fake_probe::duplex,
@@ -16,6 +21,12 @@ use psa_agents::{
 use psa_shared::probe_transport::{Connection, Side, spawn_connection};
 use psa_store::{NewBoardPost, PrivateEvent, PrivateEventKind};
 use std::{sync::Arc, time::Duration};
+
+const BOARD_MESSAGES: &str = "board-messages";
+const NEW_BOARD_MESSAGES: &str = "new-board-messages";
+const POST_MESSAGE: &str = "post-message";
+const LIST_DECISION_MODELS: &str = "list-decision-models";
+const DECIDE: &str = "decide";
 
 /// A registered bash scope and a probe-side connection to call into it.
 struct Shell {
@@ -37,15 +48,19 @@ impl Shell {
         probe_id: psa::api::ProbeId,
         agent_id: AgentId,
         session_id: SessionId,
-        functions: Vec<BashFunctionEntry>,
+        functions: Vec<Box<dyn BashFunction>>,
     ) -> Self {
         let guard = runtime.bash_scopes().register(ScopeRegistration {
             probe_id,
             agent_id,
             session_id,
             bash_session: "bash1".into(),
-            tool_call_id: Some("call-1".into()),
-            functions: Arc::from(functions),
+            tool_call_id: std::sync::Mutex::new(Some("call-1".into())),
+            installed: InstalledFunctions::new(
+                Arc::default(),
+                Arc::default(),
+                Arc::from(functions),
+            ),
         });
         let (server_end, probe_end) = duplex();
         let (_server, mut requests) = spawn_connection(server_end, Side::Server);
@@ -96,10 +111,8 @@ impl Shell {
     }
 }
 
-fn entry(function: impl BashFunction) -> BashFunctionEntry {
-    BashFunctionEntry {
-        function: Box::new(function),
-    }
+fn entry(function: impl BashFunction) -> Box<dyn BashFunction> {
+    Box::new(function)
 }
 
 async fn create_agent(fixture: &Fixture, session: SessionId, name: &str) -> AgentId {
@@ -354,6 +367,52 @@ async fn decide_reads_state_from_stdin_and_records_the_decision() {
 }
 
 #[tokio::test]
+async fn trace_commands_list_sessions_and_explain_themselves() {
+    let fixture = Fixture::new().await;
+    let state = fixture.state(vec![], &[]).await;
+    let runtime = fixture.runtime.handle.clone();
+    let session = state.session().id;
+    let shell = Shell::start(
+        &runtime,
+        state.session().probe_id,
+        state.agent().id,
+        session,
+        vec![
+            entry(crate::tools::ListSessions),
+            entry(crate::tools::ExportTrace),
+        ],
+    );
+
+    let listed = shell.run("list-sessions", &[], None).await;
+    assert_eq!(listed.code, 0, "{}", listed.stderr);
+    assert!(
+        listed.stdout.contains(&format!("{} (current)", session.0)),
+        "{}",
+        listed.stdout
+    );
+
+    let help = shell.run("export-trace", &["--help"], None).await;
+    assert_eq!(help.code, 0, "{}", help.stderr);
+    for expected in [
+        "Export a psa session",
+        "<PATH>",
+        "--session-id",
+        "--overwrite",
+    ] {
+        assert!(
+            help.stdout.contains(expected),
+            "{expected}: {}",
+            help.stdout
+        );
+    }
+    let missing = shell.run("export-trace", &[], None).await;
+    assert_eq!(missing.code, 2);
+
+    shell.close();
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn bash_exposes_other_bundles_commands_only_with_its_functions_flag() {
     use crate::{bundles::BundleConfig, codemode_functions::registration_tests};
     use psa_agents::{probes::ProbeRegistry, publication::Publication, supervisor::Runtime};
@@ -381,6 +440,7 @@ async fn bash_exposes_other_bundles_commands_only_with_its_functions_flag() {
                 models: Vec::new(),
                 first_model_default: true,
             },
+            BundleConfig::Traces,
             BundleConfig::Bash { functions },
         ];
         let mut components = crate::bundles::BuiltinComponents::default()
@@ -390,7 +450,7 @@ async fn bash_exposes_other_bundles_commands_only_with_its_functions_flag() {
         let names: Vec<_> = components
             .bash_functions
             .iter()
-            .map(|entry| entry.name())
+            .map(|function| function.definition().name)
             .collect();
         let described: Vec<_> = components
             .describe()
@@ -411,6 +471,8 @@ async fn bash_exposes_other_bundles_commands_only_with_its_functions_flag() {
                 POST_MESSAGE,
                 LIST_DECISION_MODELS,
                 DECIDE,
+                "list-sessions",
+                "export-trace",
                 PSA_HELP,
             ];
             assert_eq!(names, expected);

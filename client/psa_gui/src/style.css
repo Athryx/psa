@@ -682,6 +682,11 @@ textarea {
 /* The full source and arguments replace their one-line preview when open. */
 .item[open] > summary { color:var(--text) }
 .item[open] > summary > .item-code,.item[open] > summary > .item-meta { display:none }
+/* Calls a CodeMode script or bash session made, listed under its tool call. */
+.function-calls { margin:0; padding:0; list-style:none }
+.function-call { display:flex; gap:.4em; align-items:baseline; white-space:nowrap }
+.function-call-name { font-weight:600 }
+.function-call.failed .function-call-name { color:var(--error) }
 .item-body {
   margin:4px 0 10px 3px;
   padding-left:13px;

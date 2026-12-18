@@ -582,6 +582,13 @@ pub(crate) fn TranscriptView(tab: Tab, active: bool) -> Element {
                 }
                 _ => None,
             };
+            // Function calls and deliveries made under a tool call.
+            let activity = match payload.kind() {
+                psa::api::events::EventType::ToolCall(call) => transcript
+                    .map(|t| t.call_activity(payload.agent_id(), &call.call_id))
+                    .filter(|activity| !activity.is_empty()),
+                _ => None,
+            };
             let turn = transcript
                 .filter(|_| row_preferences.turn_dividers == TurnDividerDisplay::Labeled)
                 .and_then(|t| t.turn_number(&payload.id()));
@@ -591,6 +598,7 @@ pub(crate) fn TranscriptView(tab: Tab, active: bool) -> Element {
                 row_key(&payload.id()),
                 payload.clone(),
                 result,
+                activity,
                 layout,
                 turn,
             )
@@ -780,7 +788,7 @@ pub(crate) fn TranscriptView(tab: Tab, active: bool) -> Element {
             if history_error() {
                 button { onclick: move |_| { history_auto_fill.set(false); history_error.set(false); history_busy.set(true); load_request += 1; }, "Retry loading history" }
             }
-            for (index, id, key, payload, result, layout, turn) in rows {
+            for (index, id, key, payload, result, activity, layout, turn) in rows {
                 div { key: "{key}", class: layout.class(), "data-transcript-row": key, "data-row-index": index,
                     "data-row-gap": layout.spacing.gap_attribute(),
                     oncontextmenu: move |event: MouseEvent| {
@@ -789,7 +797,7 @@ pub(crate) fn TranscriptView(tab: Tab, active: bool) -> Element {
                         let turn = selection.peek().transcript.as_ref().and_then(|t| t.context_turn(&id));
                         row_menu.set(Some(RowMenu { x: point.x, y: point.y, turn }));
                     },
-                    CachedEventRow { payload, result, preferences: row_preferences.clone(), group: layout.group, turn }
+                    CachedEventRow { payload, result, activity, preferences: row_preferences.clone(), group: layout.group, turn }
                 }
             }
             div { "data-transcript-spacer": "bottom", style: "height:0px;margin:0;flex-shrink:0", "aria-hidden": "true" }
@@ -1016,6 +1024,7 @@ fn layout_rows<'a>(
 fn CachedEventRow(
     payload: RowPayload,
     result: Option<RowPayload>,
+    #[props(default)] activity: Option<CallActivity>,
     preferences: RowPreferences,
     #[props(default)] group: GroupPosition,
     #[props(default)] turn: Option<TurnNumber>,
@@ -1024,7 +1033,7 @@ fn CachedEventRow(
     if let Some(counters) = try_use_context::<tests::RenderCounters>() {
         counters.record_row(payload.id());
     }
-    rsx! { EventContent { kind: EventKind::Payload(payload), result: result.map(EventKind::Payload), preferences, group, turn } }
+    rsx! { EventContent { kind: EventKind::Payload(payload), result: result.map(EventKind::Payload), activity, preferences, group, turn } }
 }
 
 #[derive(Clone)]
@@ -1273,6 +1282,7 @@ fn message_markdown(content: &[ContentBlock]) -> Element {
 fn EventDetails(
     kind: EventKind,
     result: Option<EventKind>,
+    #[props(default)] activity: Option<CallActivity>,
     mode: DetailMode,
     class: String,
     lazy: bool,
@@ -1317,14 +1327,19 @@ fn EventDetails(
                 }
             }, {children} }
             if expanded() || !lazy {
-                div { class: "item-body", DetailBody { kind, result, mode } }
+                div { class: "item-body", DetailBody { kind, result, activity, mode } }
             }
         }
     }
 }
 
 #[component]
-fn DetailBody(kind: EventKind, result: Option<EventKind>, mode: DetailMode) -> Element {
+fn DetailBody(
+    kind: EventKind,
+    result: Option<EventKind>,
+    #[props(default)] activity: Option<CallActivity>,
+    mode: DetailMode,
+) -> Element {
     use psa::api::events::EventType;
     match (mode, kind.kind()) {
         (DetailMode::Log, EventType::Log(log)) => rsx! { pre { "{log.message}" } },
@@ -1344,6 +1359,10 @@ fn DetailBody(kind: EventKind, result: Option<EventKind>, mode: DetailMode) -> E
                 if let Some(EventType::ToolResult(result)) = result.as_ref().map(EventKind::kind) {
                     h4 { if result.error { "Error" } else { "Result" } }
                     pre { "{blocks(&result.content)}" }
+                }
+                if let Some(activity) = activity.filter(|activity| !activity.function_calls.is_empty()) {
+                    h4 { "Function calls" }
+                    FunctionCallList { session_id: kind.context_turn().map(|(target, _)| target.session_id), activity }
                 }
             }
         }
@@ -1371,6 +1390,66 @@ fn DetailBody(kind: EventKind, result: Option<EventKind>, mode: DetailMode) -> E
             _ => rsx! {},
         },
         _ => rsx! {},
+    }
+}
+
+/// The CodeMode or bash function calls made under one tool call, each with
+/// links to the messages it delivered.
+#[component]
+fn FunctionCallList(session_id: Option<SessionId>, activity: CallActivity) -> Element {
+    rsx! {
+        ul { class: "function-calls",
+            for (call, links) in activity.function_calls {
+                li { class: if call.failed { "function-call failed" } else { "function-call" },
+                    span { class: "function-call-name", "{call.name}" }
+                    " "
+                    span { class: "item-meta", "{build_line_preview([summarize_function_arguments(&call.arguments).as_str()])}" }
+                    " "
+                    span { class: "item-meta", "{format_duration(call.duration)}" }
+                    if call.failed {
+                        " "
+                        span { class: "item-status failed",
+                            if let Some(code) = call.exit_code { "exit {code}" } else { "failed" }
+                        }
+                    }
+                    if let Some(session_id) = session_id {
+                        DeliveryLinks { session_id, links }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Arguments on one line: a command's words, or CodeMode keyword arguments.
+fn summarize_function_arguments(arguments: &serde_json::Value) -> String {
+    match arguments {
+        serde_json::Value::Array(words) => words
+            .iter()
+            .map(|word| {
+                word.as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| word.to_string())
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        other => other.to_string(),
+    }
+}
+
+/// "→ name" links to messages, opening each recipient at the message.
+#[component]
+fn DeliveryLinks(session_id: SessionId, links: Vec<psa::api::events::AgentMessageLink>) -> Element {
+    rsx! {
+        for sent in links {
+            " → "
+            AgentLink { session_id, agent_id: sent.recipient, label: sent.recipient_name.clone(), link: MessageLink::Received { request_id: sent.request_id.clone() } }
+        }
     }
 }
 
@@ -1525,6 +1604,7 @@ fn TurnDivider(end: Option<EventKind>, turn: Option<TurnNumber>) -> Element {
 fn EventContent(
     kind: EventKind,
     result: Option<EventKind>,
+    #[props(default)] activity: Option<CallActivity>,
     preferences: RowPreferences,
     #[props(default)] provisional: bool,
     #[props(default)] group: GroupPosition,
@@ -1543,7 +1623,7 @@ fn EventContent(
             if group == GroupPosition::First {
                 div { class: if mode == DetailMode::Tool { "group-label tool" } else { "group-label" }, "{label}" }
             }
-            EventDetails { kind: kind.clone(), result: result.clone(), mode, class, lazy,
+            EventDetails { kind: kind.clone(), result: result.clone(), activity: activity.clone(), mode, class, lazy,
                 span { class: "item-label", "{label}" }
                 {summary}
             }
@@ -1701,24 +1781,16 @@ fn EventContent(
             });
             let failed = result.is_some_and(|result| result.error);
             let summary = summarize_call(&call.tool_name, &call.arguments);
-            // Message tools link to the delivery in the recipient's transcript.
-            let recipient = is_message_tool(&call.tool_name)
-                .then(|| {
-                    let sent = result?.delivery.clone()?;
-                    let session_id = kind.context_turn()?.0.session_id;
-                    let label = serde_json::from_str::<serde_json::Value>(&call.arguments)
-                        .ok()
-                        .and_then(|arguments| {
-                            arguments
-                                .get("agent_name")
-                                .or_else(|| arguments.get("name"))?
-                                .as_str()
-                                .map(str::to_owned)
-                        })
-                        .unwrap_or_else(|| format!("agent {}", sent.recipient.0));
-                    Some((session_id, sent, label))
-                })
-                .flatten();
+            // Messages the call delivered link to the recipient's transcript.
+            let deliveries = kind
+                .context_turn()
+                .map(|(target, _)| target.session_id)
+                .zip(
+                    activity
+                        .as_ref()
+                        .map(|activity| activity.deliveries.clone()),
+                )
+                .filter(|(_, links)| !links.is_empty());
             let code = summary
                 .code
                 .as_ref()
@@ -1744,11 +1816,13 @@ fn EventContent(
                                 }
                             }
                         }
+                        if let Some((session_id, links)) = deliveries.clone() {
+                            span { class: "item-text", DeliveryLinks { session_id, links } }
+                        }
                     } else {
                         span { class: "item-text",
-                            if let Some((session_id, sent, label)) = recipient {
-                                "→ "
-                                AgentLink { session_id, agent_id: sent.recipient, label, link: MessageLink::Received { request_id: sent.request_id } }
+                            if let Some((session_id, links)) = deliveries {
+                                DeliveryLinks { session_id, links }
                                 " "
                             }
                             if let Some(target) = &summary.target { span { class: "item-target", "{target}" } " " }

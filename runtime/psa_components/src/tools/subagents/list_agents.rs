@@ -1,18 +1,17 @@
-use crate::tools::messaging::{format_tool_output, require_messaging};
+use crate::tools::messaging::{bound_result, require_messaging};
 use crate::{
+    agent_functions::{AgentFunction, CodeModeSurface, FunctionError, ToolSurface},
     bundles::messaging::SessionMessaging,
-    prompts,
-    tools::{Tool, ToolOutput, typed_tool_execute},
 };
 use llm_api::api::ToolDefinition;
-use psa::api::AgentState;
+use psa::api::{AgentState, ToolId};
 use psa_agents::{agent_context::AgentContext, cancellation::Cancellation};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::time::Duration;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ListAgentsArgs {
+pub struct ListAgentsArgs {
     #[serde(
         default,
         deserialize_with = "crate::tools::messaging::deserialize_present"
@@ -31,28 +30,7 @@ impl ListAgents {
         Self { handle }
     }
     pub(crate) fn definition() -> ToolDefinition {
-        ToolDefinition::for_type::<ListAgentsArgs>(
-            "list_agents",
-            "List your child agents and their status (running, idle, or interrupted). all=true lists every agent in this session with its parent.",
-            Some(false),
-        )
-    }
-    async fn execute_typed(
-        &self,
-        args: ListAgentsArgs,
-        context: &mut AgentContext<'_>,
-        mut cancellation: Cancellation,
-    ) -> ToolOutput {
-        let _handle = match require_messaging(&self.handle, context) {
-            Ok(handle) => handle,
-            Err(error) => return ToolOutput::error(prompts::text(error)),
-        };
-        let result = tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => Err("Agent listing cancelled".into()),
-            result = Self::list_agents(context, args.all.unwrap_or(false)) => result,
-        };
-        format_tool_output(result)
+        ToolDefinition::for_type::<ListAgentsArgs>("list_agents", DESCRIPTION, Some(false))
     }
 
     async fn list_agents(context: &AgentContext<'_>, all: bool) -> Result<String, String> {
@@ -110,18 +88,50 @@ impl ListAgents {
     }
 }
 
-impl Tool for ListAgents {
-    fn id(&self) -> psa::api::ToolId {
-        psa::api::ToolId::ListAgents
+const DESCRIPTION: &str = "List your child agents and their status (running, idle, or interrupted). all=true lists every agent in this session with its parent.";
+
+impl AgentFunction for ListAgents {
+    type Input = ListAgentsArgs;
+    type Output = String;
+
+    fn id(&self) -> ToolId {
+        ToolId::ListAgents
     }
 
-    fn tool_definition(&self) -> ToolDefinition {
-        Self::definition()
+    fn name(&self) -> &'static str {
+        "list_agents"
     }
+
+    fn description(&self) -> String {
+        DESCRIPTION.into()
+    }
+
     fn cancellation_timeout(&self) -> Duration {
         Duration::from_secs(2)
     }
-    typed_tool_execute!(ListAgentsArgs, execute_typed);
+
+    async fn execute(
+        &self,
+        args: ListAgentsArgs,
+        context: &mut AgentContext<'_>,
+        mut cancellation: Cancellation,
+    ) -> Result<String, FunctionError> {
+        require_messaging(&self.handle, context)?;
+        let result = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => Err("Agent listing cancelled".into()),
+            result = Self::list_agents(context, args.all.unwrap_or(false)) => result,
+        };
+        bound_result(result)
+    }
+}
+
+impl ToolSurface for ListAgents {}
+
+impl CodeModeSurface for ListAgents {
+    fn is_async(&self) -> bool {
+        true
+    }
 }
 #[cfg(test)]
 mod tests {

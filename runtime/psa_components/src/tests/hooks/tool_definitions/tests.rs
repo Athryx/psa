@@ -81,7 +81,7 @@ fn codemode_history_guidance_is_published_in_the_rules_system_message() {
     let tool = CodeMode::new(Arc::new(MontyEngine::new("monty")));
     let prompt = tool.system_prompt();
     let rule = prompt.rules[0].clone();
-    let events = build_tool_events([(ToolId::CodeMode, tool.tool_definition(), prompt)]);
+    let events = build_tool_events([(ToolId::CodeMode, tool.definition(), prompt)]);
     assert_eq!(events.len(), 3);
     assert!(system_text(&events[1]).starts_with("<tools>"));
     let rules = system_text(&events[2]);

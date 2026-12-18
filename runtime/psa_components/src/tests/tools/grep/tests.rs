@@ -150,7 +150,7 @@ fn long_lines_binary_text_errors_and_empty_results() {
 
 #[test]
 fn schema_uses_pi_argument_names() {
-    let definition = Grep.tool_definition();
+    let definition = crate::tools::Tool::definition(&Grep);
     assert_eq!(definition.name, "grep");
     let schema = serde_json::to_value(&definition.parameters).unwrap();
     assert_eq!(schema["required"], json!(["pattern"]));
